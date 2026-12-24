@@ -30,14 +30,15 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -84,6 +85,28 @@ private enum class LibraryFilter(val label: String) {
     VIDEO("视频"),
     RAW("RAW"),
     MARKED("相机标记"),
+}
+
+/** Time window applied on top of the category filter, using the file's capture time. */
+private enum class LibraryTimeFilter(val label: String) {
+    ALL("全部时间"),
+    TODAY("今天"),
+    WEEK("近 7 天"),
+    MONTH("近 30 天"),
+}
+
+private fun LibraryTimeFilter.lowerBound(now: Long = System.currentTimeMillis()): Long? {
+    if (this == LibraryTimeFilter.ALL) return null
+    val zone = java.time.ZoneId.systemDefault()
+    val todayStart = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        .atStartOfDay(zone).toInstant().toEpochMilli()
+    val day = 24L * 60 * 60 * 1000
+    return when (this) {
+        LibraryTimeFilter.ALL -> null
+        LibraryTimeFilter.TODAY -> todayStart
+        LibraryTimeFilter.WEEK -> todayStart - 6 * day
+        LibraryTimeFilter.MONTH -> todayStart - 29 * day
+    }
 }
 
 /**
@@ -177,6 +200,9 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
+    var timeFilter by remember { mutableStateOf(LibraryTimeFilter.ALL) }
+    var filterMenu by remember { mutableStateOf(false) }
+    var timeMenu by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf(setOf<String>()) }
     var pendingDelete by remember { mutableStateOf<List<CameraFile>?>(null) }
     val thumbs = BrowseThumbCache.store
@@ -192,23 +218,26 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
             .map { it.key }
             .toSet()
     }
-    val visible = remember(items, queueItems, filter, importedKeys, transferQuality) {
+    val visible = remember(items, queueItems, filter, timeFilter, importedKeys, transferQuality) {
         val source = if (filter == LibraryFilter.MARKED) queueItems else items
+        val lowerBound = timeFilter.lowerBound()
         source.filter { item ->
-            when (filter) {
+            val categoryOk = when (filter) {
                 LibraryFilter.ALL, LibraryFilter.MARKED -> true
                 LibraryFilter.NEW -> item.files.any { !repo.isImported(it) }
                 LibraryFilter.PHOTO -> item.files.any { it.kind == FileKind.JPEG }
                 LibraryFilter.VIDEO -> item.files.any { it.kind == FileKind.MOVIE }
                 LibraryFilter.RAW -> item.files.any { it.kind == FileKind.RAW }
             }
+            val timeOk = lowerBound == null || (item.primary.captureTime?.let { it >= lowerBound } == true)
+            categoryOk && timeOk
         }
     }
     val selectedItems = remember(visible, selection) {
         visible.filter { it.key in selection }
     }
 
-    LaunchedEffect(filter, connected) {
+    LaunchedEffect(filter, timeFilter, connected) {
         selection = emptySet()
         if (connected && filter == LibraryFilter.MARKED) repo.refreshTransferQueue()
     }
@@ -264,30 +293,82 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
-                .horizontalScroll(rememberScrollState()),
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            LibraryFilter.entries.forEach { f ->
-                FilterChip(
-                    selected = filter == f,
-                    onClick = { filter = f },
-                    label = { Text(f.label, fontSize = 11.sp) },
-                    modifier = Modifier.height(30.dp),
-                    shape = RoundedCornerShape(9.dp),
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = NikonLinkTheme.colors.card,
-                        labelColor = PaperDim,
-                        selectedContainerColor = NikonYellow,
-                        selectedLabelColor = Color(0xFF161200),
-                    ),
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = filter == f,
-                        borderColor = NikonLinkTheme.colors.line,
-                        selectedBorderColor = NikonYellow,
-                    ),
+            Box {
+                FilterMenuChip(
+                    text = "分类：${filter.label}",
+                    active = filter != LibraryFilter.ALL,
+                    onClick = { filterMenu = true },
                 )
+                DropdownMenu(
+                    expanded = filterMenu,
+                    onDismissRequest = { filterMenu = false },
+                    containerColor = InkRaised,
+                ) {
+                    LibraryFilter.entries.forEach { f ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    f.label,
+                                    color = if (filter == f) NikonYellow else Paper,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (filter == f) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            },
+                            trailingIcon = if (filter == f) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, tint = NikonYellow) }
+                            } else null,
+                            onClick = {
+                                filter = f
+                                filterMenu = false
+                            },
+                        )
+                    }
+                }
+            }
+            Box {
+                FilterMenuChip(
+                    text = "时间：${timeFilter.label}",
+                    active = timeFilter != LibraryTimeFilter.ALL,
+                    onClick = { timeMenu = true },
+                )
+                DropdownMenu(
+                    expanded = timeMenu,
+                    onDismissRequest = { timeMenu = false },
+                    containerColor = InkRaised,
+                ) {
+                    LibraryTimeFilter.entries.forEach { t ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    t.label,
+                                    color = if (timeFilter == t) NikonYellow else Paper,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (timeFilter == t) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            },
+                            trailingIcon = if (timeFilter == t) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, tint = NikonYellow) }
+                            } else null,
+                            onClick = {
+                                timeFilter = t
+                                timeMenu = false
+                            },
+                        )
+                    }
+                }
+            }
+            if (filter != LibraryFilter.ALL || timeFilter != LibraryTimeFilter.ALL) {
+                TextButton(
+                    onClick = {
+                        filter = LibraryFilter.ALL
+                        timeFilter = LibraryTimeFilter.ALL
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                ) { Text("重置", color = PaperDim, fontSize = 11.sp) }
             }
         }
 
@@ -937,3 +1018,31 @@ private fun EmptyState(title: String, body: String) {
 }
 
 
+
+@Composable
+private fun FilterMenuChip(text: String, active: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) NikonYellow else NikonLinkTheme.colors.card)
+            .border(1.dp, if (active) NikonYellow else NikonLinkTheme.colors.line, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            color = if (active) Color(0xFF161200) else PaperDim,
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+        )
+        Spacer(Modifier.size(4.dp))
+        Icon(
+            Icons.Rounded.ExpandMore,
+            contentDescription = null,
+            tint = if (active) Color(0xFF161200) else PaperDim,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}

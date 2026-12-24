@@ -72,6 +72,7 @@ fun ConnectScreen(
     repo: NikonLinkRepository,
     onRemote: () -> Unit,
     onOpenConnectionMethod: () -> Unit,
+    onOpenBluetooth: () -> Unit,
 ) {
     val state by repo.state.collectAsStateWithLifecycle()
     val identity by repo.identity.collectAsStateWithLifecycle()
@@ -324,34 +325,42 @@ fun ConnectScreen(
 
                 Spacer(Modifier.height(12.dp))
             } else if (!connected) {
-                NikonCard {
-                    if (mode == ConnectMode.STA) {
-                        Caption("三步连上相机（同一 Wi-Fi）")
-                        Spacer(Modifier.height(10.dp))
-                        StepLine("1", "相机：网络菜单 → 连接至智能设备 → Wi-Fi 连接（STA 模式）")
-                        StepLine("2", "让相机加入家里的路由器，手机连同一个 Wi-Fi")
-                        StepLine("3", "回到这里点「扫描并连接」")
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            "STA 模式下手机仍可上网；App 会扫描当前网段里的相机，" +
-                                "找不到时可用「手动 IP」直接填相机地址。",
-                            color = NikonLinkTheme.colors.dim,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                        )
-                    } else {
-                        Caption("三步连上相机")
-                        Spacer(Modifier.height(10.dp))
-                        StepLine("1", "相机菜单打开「连接至智能设备 → Wi-Fi」")
-                        StepLine("2", "手机连上相机显示的 Wi-Fi 网络")
-                        StepLine("3", "回到这里点「连接相机」")
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            "全程不经过电脑；连上后照片、视频与 RAW 都可以直接下载。",
-                            color = NikonLinkTheme.colors.dim,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                        )
+                val bleManager = remember { com.achooluv.nikonlink.geo.NikonBleManager.get(context) }
+                val bleSt by bleManager.state.collectAsStateWithLifecycle()
+                val btSt by remember { com.achooluv.nikonlink.geo.BluetoothCameraManager.get(context) }.state
+                    .collectAsStateWithLifecycle()
+                val btSummary = when {
+                    btSt.autoReceive && !btSt.busy -> "蓝牙自动接收已开启 · 拍照后自动接收 2MP 压缩 JPG（无需 Wi-Fi）"
+                    btSt.busy -> btSt.message.ifBlank { "正在通过蓝牙接收照片…" }
+                    btSt.ready -> "已连接 ${btSt.model ?: "相机"} · 可遥控拍照并下载压缩 JPG"
+                    bleSt.connected -> "BLE 已连接 ${bleSt.savedName ?: "相机"} · 点进可开启蓝牙 PTP 下载压缩 JPG"
+                    bleSt.saved -> "已配对 ${bleSt.savedName ?: "相机"} · 点进连接（BLE 常连 + 经典蓝牙传图）"
+                    else -> "无需 Wi-Fi：BLE 常连相机，拍完下载 2MP 压缩 JPG 并分享"
+                }
+                NikonCard(modifier = Modifier.clickable(onClick = onOpenBluetooth)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("蓝牙连接", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.size(8.dp))
+                                Box(
+                                    Modifier
+                                        .size(8.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            when {
+                                                btSt.ready || bleSt.connected -> Mint
+                                                bleSt.saved -> NikonYellow
+                                                else -> PaperDim.copy(alpha = 0.5f)
+                                            },
+                                        ),
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(btSummary, color = PaperDim, fontSize = 11.sp, lineHeight = 16.sp)
+                        }
+                        Spacer(Modifier.size(10.dp))
+                        Text("进入", color = NikonYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

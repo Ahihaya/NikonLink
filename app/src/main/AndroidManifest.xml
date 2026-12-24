@@ -59,6 +59,11 @@
             android:exported="false"
             android:foregroundServiceType="location|connectedDevice" />
 
+        <service
+            android:name=".geo.BluetoothLinkService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"

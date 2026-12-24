@@ -178,6 +178,21 @@ fun GeoTagPanel() {
                     lineHeight = 16.sp,
                 )
             }
+            state.pairingCode?.let { code ->
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "配对码 $code",
+                    color = NikonYellow,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "请在手机弹窗点「配对」，并在相机屏幕上按 OK 确认同一个配对码；两处都确认后才会绑定成功。",
+                    color = Paper,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                )
+            }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.saved) {
@@ -226,7 +241,7 @@ fun GeoTagPanel() {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                "相机进入「连接至智能设备 → 配对（蓝牙）→ 开始配对」后点「扫描相机」。首次配对时系统会弹出蓝牙配对码，请在手机和相机上确认。",
+                "相机进入「连接至智能设备 → 配对（蓝牙）→ 开始配对」后点「扫描相机」。配对分三步：① BLE 握手自动完成；② 等待约 15 秒后手机弹出蓝牙配对码，请在手机弹窗点和相机屏幕上同时按 OK 确认；③ 绑定成功后自动重连相机蓝牙。",
                 color = PaperDim,
                 fontSize = 11.sp,
                 lineHeight = 16.sp,

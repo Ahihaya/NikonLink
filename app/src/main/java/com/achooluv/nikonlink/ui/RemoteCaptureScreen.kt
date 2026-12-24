@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.BurstMode
 import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Timelapse
@@ -126,6 +127,9 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
         label = "afScale",
     )
     val busy = capture == NikonLinkRepository.CaptureState.Busy
+    // Always resolve the selected parameter from the live controls list so the wheel
+    // picks up fresh values after each optimistic write / read-back.
+    val activeControl = editing?.let { picked -> controls.firstOrNull { it.key == picked.key } ?: picked }
 
     BackHandler(enabled = onExit != null) { onExit?.invoke() }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -244,23 +248,6 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                     )
                 }
             }
-            val modeControl = controls.find { it.key == "mode" }
-            Row(
-                Modifier.align(Alignment.Center),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TopValue(
-                    label = "挡位",
-                    value = modeControl?.let { repo.controlLabel(it) } ?: (info?.mode ?: "—"),
-                    accent = true,
-                )
-                TopValue("光圈", info?.aperture ?: "—")
-                TopValue("ISO", info?.iso ?: "—")
-                TopValue("快门", info?.shutter ?: "—")
-                TopValue("曝光补偿", repo.controlLabel(controls.find { it.key == "ev" }))
-                TopValue("焦段", info?.focal ?: "—")
-            }
         }
 
         // Bottom overlay: adjustment strip above the shutter bar.
@@ -290,19 +277,39 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                     modifier = Modifier.padding(bottom = 4.dp),
                 )
             }
-            ParameterAdjustBar(
-                controls = controls,
-                info = info,
-                repo = repo,
-                haptics = haptics,
-                onEdit = { editing = it },
-            )
-            Spacer(Modifier.height(6.dp))
-            Box(Modifier.fillMaxWidth().height(80.dp)) {
-                // AF button (left)
+            Row(
+                Modifier.fillMaxWidth().height(90.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Left side of the shutter bar: inline parameter ruler, shown after
+                // tapping a parameter on the left rail.
                 Box(
                     Modifier
-                        .align(Alignment.CenterStart)
+                        .weight(1f)
+                        .height(84.dp)
+                        .padding(start = 4.dp, end = 10.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    val selected = activeControl
+                    if (selected != null) {
+                        InlineRulerPicker(
+                            control = selected,
+                            repo = repo,
+                            haptics = haptics,
+                            onClose = { editing = null },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Text(
+                            "点左侧参数，在快门栏左侧拖动滚轮调节",
+                            color = Color(0x99FFFFFF),
+                            fontSize = 10.sp,
+                        )
+                    }
+                }
+                // AF button
+                Box(
+                    Modifier
                         .size(50.dp)
                         .graphicsLayer {
                             scaleX = afScale
@@ -347,10 +354,10 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                     )
                 }
 
-                // Shutter (centre)
+                Spacer(Modifier.width(16.dp))
+                // Shutter
                 Box(
                     Modifier
-                        .align(Alignment.Center)
                         .size(78.dp)
                         .clip(CircleShape)
                         .border(2.5.dp, if (busy) PaperDim else NikonYellow, CircleShape)
@@ -395,10 +402,11 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                     }
                 }
 
-                // Tools (right)
+                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(10.dp))
+                // Tools
                 Box(
                     Modifier
-                        .align(Alignment.CenterEnd)
                         .size(46.dp)
                         .clip(CircleShape)
                         .background(Color(0x4D000000))
@@ -415,26 +423,45 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                 }
             }
         }
-    }
 
-    editing?.let { control ->
-        ModalBottomSheet(
-            onDismissRequest = { editing = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = InkRaised,
-        ) {
-            RulerPicker(
-                label = control.label,
-                options = control.options,
-                currentRaw = control.current,
-                haptics = haptics,
-                onCommit = { raw ->
-                    repo.setControl(control, raw)
-                    editing = null
-                },
-            )
+        // Left rail: current exposure values; tapping a writable one opens its ruler
+        // on the left side of the shutter bar below.
+        val railKeys = listOf("mode", "aperture", "iso", "shutter", "ev", "wb", "drive", "focus")
+        val railItems = railKeys.mapNotNull { key -> controls.find { it.key == key } }
+        if (railItems.isNotEmpty()) {
+            Column(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 12.dp, top = 30.dp, bottom = 108.dp)
+                    .width(148.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                railItems.forEach { control ->
+                    val writable = control.writable && control.options.isNotEmpty()
+                    ParameterRailItem(
+                        label = control.label,
+                        value = repo.controlLabel(control),
+                        selected = activeControl?.key == control.key,
+                        enabled = writable,
+                        onClick = {
+                            if (!writable) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "「${control.label}」当前只读，相机不允许调节",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                editing = if (activeControl?.key == control.key) null else control
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
+
     if (showTools) {
         ModalBottomSheet(
             onDismissRequest = { showTools = false },
@@ -493,80 +520,168 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
     }
 }
 
+/** One row of the left parameter rail; tapping a writable row opens its ruler. */
 @Composable
-private fun TopValue(label: String, value: String, accent: Boolean = false) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, color = Color(0xB3FFFFFF), fontSize = 10.sp)
-        Text(
-            value,
-            color = if (accent) NikonYellow else Color.White,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
+private fun ParameterRailItem(
+    label: String,
+    value: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) Color(0xCC2A2606) else Color(0x73000000))
+            .border(1.dp, if (selected) NikonYellow else Color(0x26FFFFFF), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                color = if (selected) NikonYellow else Color(0xB3FFFFFF),
+                fontSize = 9.sp,
+                maxLines = 1,
+            )
+            Text(
+                value,
+                color = when {
+                    !enabled -> Color(0x80FFFFFF)
+                    selected -> NikonYellow
+                    else -> Color.White
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+        if (!enabled) {
+            Text("只读", color = Color(0x66FFFFFF), fontSize = 8.sp)
+        }
     }
 }
 
-/** Tap-to-adjust parameter chips shown directly above the shutter row. */
+/**
+ * Compact horizontal ruler embedded inside the shutter bar (left of AF/shutter).
+ * Drag the ticks and release to write the centered value to the camera.
+ */
 @Composable
-private fun ParameterAdjustBar(
-    controls: List<NikonLinkRepository.CameraControl>,
-    info: NikonLinkRepository.RemoteInfo?,
+private fun InlineRulerPicker(
+    control: NikonLinkRepository.CameraControl,
     repo: NikonLinkRepository,
     haptics: androidx.compose.ui.hapticfeedback.HapticFeedback,
-    onEdit: (NikonLinkRepository.CameraControl) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val keys = listOf("mode", "aperture", "iso", "ev", "wb", "drive")
-    val items = keys.mapNotNull { key -> controls.find { it.key == key } }
-    if (items.isEmpty()) return
-    val modeControl = controls.find { it.key == "mode" }
-    val context = LocalContext.current
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            items.forEach { control ->
-                val evBlocked = control.key == "ev" &&
-                    (modeControl?.current == 1 || info?.mode == "M")
-                val enabled = control.writable && !evBlocked
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0x73000000))
-                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp))
-                        .clickable {
-                            if (!control.writable) return@clickable
-                            if (evBlocked) {
-                                android.widget.Toast.makeText(
-                                    context,
-                                    "M 挡下曝光补偿只影响测光，不改变曝光",
-                                    android.widget.Toast.LENGTH_SHORT,
-                                ).show()
-                            } else {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onEdit(control)
-                            }
+    val options = control.options
+    if (options.isEmpty()) return
+    val initial = options.indexOfFirst { it.raw == control.current }.let { if (it < 0) 0 else it }
+    var position by remember(control.key, options.size) { mutableFloatStateOf(initial.toFloat()) }
+    var dragging by remember(control.key) { mutableStateOf(false) }
+    var lastHapticIndex by remember(control.key, options.size) { mutableStateOf(initial) }
+    val centered = position.roundToInt().coerceIn(0, options.lastIndex)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val stepDp = when {
+        options.size <= 8 -> 46.dp
+        options.size <= 45 -> 26.dp
+        else -> 18.dp
+    }
+    val stepPx = with(density) { stepDp.toPx() }
+    val labelEvery = if (options.size <= 12) 1 else 5
+
+    // Follow the camera-confirmed value whenever the wheel is not being dragged.
+    LaunchedEffect(control.current, control.key, options.size) {
+        if (!dragging) {
+            val idx = options.indexOfFirst { it.raw == control.current }
+            if (idx >= 0 && idx != position.roundToInt()) position = idx.toFloat()
+        }
+    }
+
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.width(104.dp)) {
+            Text(control.label, color = Color(0xB3FFFFFF), fontSize = 10.sp, maxLines = 1)
+            Text(
+                options[centered].label,
+                color = NikonYellow,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+            Text("拖动滚轮 · 松手生效", color = Color(0x80FFFFFF), fontSize = 8.sp, maxLines = 1)
+        }
+        Box(
+            Modifier
+                .weight(1f)
+                .height(84.dp)
+                .pointerInput(control.key, options.size) {
+                    detectDragGestures(
+                        onDragStart = { dragging = true },
+                        onDragEnd = {
+                            dragging = false
+                            val target = position.roundToInt().coerceIn(0, options.lastIndex)
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            repo.setControl(control, options[target].raw)
+                        },
+                        onDragCancel = { dragging = false },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        position = (position - dragAmount.x / stepPx)
+                            .coerceIn(0f, options.lastIndex.toFloat())
+                        val now = position.roundToInt()
+                        if (now != lastHapticIndex) {
+                            lastHapticIndex = now
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        control.label,
-                        color = if (enabled) Color(0xB3FFFFFF) else Color(0x66FFFFFF),
-                        fontSize = 11.sp,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        repo.controlLabel(control),
-                        color = if (enabled) NikonYellow else Color(0x66FFFFFF),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
+                    }
+                },
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val centerX = size.width / 2f
+                val visible = (size.width / stepPx / 2f).toInt() + 2
+                val base = position.roundToInt()
+                val frac = position - base
+                val textPaint = android.graphics.Paint().apply {
+                    color = android.graphics.Color.WHITE
+                    textSize = 9.sp.toPx()
+                    isAntiAlias = true
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    alpha = 150
                 }
+                for (offset in -visible..visible) {
+                    val i = base + offset
+                    if (i !in options.indices) continue
+                    val x = centerX + (offset - frac) * stepPx
+                    val major = i % labelEvery == 0
+                    drawLine(
+                        color = if (i == centered) NikonYellow else Color(0x66FFFFFF),
+                        start = androidx.compose.ui.geometry.Offset(x, if (major) 16f else 30f),
+                        end = androidx.compose.ui.geometry.Offset(x, size.height - 20f),
+                        strokeWidth = if (major) 2f else 1.5f,
+                    )
+                    if (major) {
+                        drawContext.canvas.nativeCanvas.drawText(
+                            options[i].label, x, size.height - 4f, textPaint,
+                        )
+                    }
+                }
+                drawLine(
+                    color = NikonYellow,
+                    start = androidx.compose.ui.geometry.Offset(centerX, 0f),
+                    end = androidx.compose.ui.geometry.Offset(centerX, size.height),
+                    strokeWidth = 3f,
+                )
             }
+        }
+        IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+            Icon(
+                Icons.Rounded.Close,
+                contentDescription = "收起调节",
+                tint = Color(0xB3FFFFFF),
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

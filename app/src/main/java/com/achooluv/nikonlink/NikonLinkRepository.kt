@@ -742,6 +742,9 @@ class NikonLinkRepository private constructor(private val app: Application) {
         "mode" -> when (raw) {
             1 -> "M"; 2 -> "AUTO"; 3 -> "A"; 4 -> "S"; 5 -> "P"; else -> raw.toString()
         }
+        "focus" -> when (raw) {
+            0, 0x0001 -> "AF-S"; 1, 0x0002 -> "AF-C"; 4 -> "MF"; 5, 0x8004 -> "AF-A"; else -> "AF $raw"
+        }
         "wb" -> when (raw) {
             0, 2 -> "自动"; 3 -> "一键"; 4 -> "晴天"; 5 -> "荧光"; 6 -> "白炽"; 7 -> "闪光"
             32784 -> "阴天"; 32785 -> "阴影"; 32786 -> "色温"; 32787 -> "预设"
@@ -834,10 +837,55 @@ class NikonLinkRepository private constructor(private val app: Application) {
             }
             out.add(CameraControl(key, label, prop, type, current, writable, options))
         }
+        // Focus mode: SnapBridge writes the vendor property 0xD061 (UINT8 values
+        // 0=AF-S, 1=AF-C, 4=MF, 5=AF-A). Fall back to the standard 0x500A if the
+        // vendor property is missing (kept read-only unless its descriptor allows writes).
+        runCatching { readFocusControl() }.getOrNull()?.let { out.add(it) }
         _controls.value = out
         Diagnostics.log("参数控制：" + out.joinToString(" ") {
             "${it.label}=${it.current}${if (it.writable) "(可写)" else "(只读)"}/${it.options.size}项"
         })
+    }
+
+    /** Reads the still focus mode control, preferring Nikon's vendor AF mode property. */
+    private suspend fun readFocusControl(): CameraControl? {
+        data class Probe(val prop: Int, val options: List<ParamOption>)
+        val probes = listOf(
+            Probe(
+                0xD061,
+                listOf(
+                    ParamOption(0, "AF-S"),
+                    ParamOption(1, "AF-C"),
+                    ParamOption(4, "MF"),
+                    ParamOption(5, "AF-A"),
+                ),
+            ),
+            Probe(
+                0x500A,
+                listOf(
+                    ParamOption(0x0001, "AF-S"),
+                    ParamOption(0x0002, "AF-C"),
+                    ParamOption(0x0004, "MF"),
+                    ParamOption(0x8004, "AF-A"),
+                ),
+            ),
+        )
+        for (probe in probes) {
+            val desc = runCatching { client.propDescriptor(probe.prop) }.getOrNull() ?: continue
+            if (desc.size < 5) continue
+            val type = u16(desc, 2)
+            val sz = typeSize(type)
+            if (sz <= 0) continue
+            val raw = runCatching { client.readProp(probe.prop) }.getOrNull() ?: continue
+            if (raw.size < sz) continue
+            val current = readTyped(raw, 0, type)
+            val writable = desc[4].toInt() == 1
+            Diagnostics.log(
+                "对焦模式属性 0x%04X：type=0x%04X writable=%s current=%d".format(probe.prop, type, writable, current),
+            )
+            return CameraControl("focus", "对焦模式", probe.prop, type, current, writable, probe.options)
+        }
+        return null
     }
 
     /** Writes one parameter and refreshes the overlay values. */

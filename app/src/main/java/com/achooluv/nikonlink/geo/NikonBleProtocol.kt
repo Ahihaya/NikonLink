@@ -15,12 +15,102 @@ import kotlin.random.Random
 object NikonBleUuids {
     val SERVICE: UUID = UUID.fromString("0000de00-3dd4-4255-8d62-6dc7b9bd5561")
     val PAIR: UUID = UUID.fromString("00002000-3dd4-4255-8d62-6dc7b9bd5561")
-    val NOT1: UUID = UUID.fromString("00002008-3dd4-4255-8d62-6dc7b9bd5561")
+    val POWER_CONTROL: UUID = UUID.fromString("00002001-3dd4-4255-8d62-6dc7b9bd5561")
     val ID: UUID = UUID.fromString("00002002-3dd4-4255-8d62-6dc7b9bd5561")
+    val SERVER_NAME: UUID = UUID.fromString("00002003-3dd4-4255-8d62-6dc7b9bd5561")
+    val CONFIG: UUID = UUID.fromString("00002004-3dd4-4255-8d62-6dc7b9bd5561")
+    val ESTABLISH: UUID = UUID.fromString("00002005-3dd4-4255-8d62-6dc7b9bd5561")
     val TIME: UUID = UUID.fromString("00002006-3dd4-4255-8d62-6dc7b9bd5561")
     val GEO: UUID = UUID.fromString("00002007-3dd4-4255-8d62-6dc7b9bd5561")
+    val NOT1: UUID = UUID.fromString("00002008-3dd4-4255-8d62-6dc7b9bd5561")
+    val FEATURE: UUID = UUID.fromString("00002009-3dd4-4255-8d62-6dc7b9bd5561")
+    val STATUS_FOR_CONTROL: UUID = UUID.fromString("00002020-3dd4-4255-8d62-6dc7b9bd5561")
+    val CONTROL_FOR_CONTROL: UUID = UUID.fromString("00002021-3dd4-4255-8d62-6dc7b9bd5561")
+    val STATUS_FOR_CAPTURE: UUID = UUID.fromString("00002081-3dd4-4255-8d62-6dc7b9bd5561")
     val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     const val NIKON_COMPANY_ID = 0x0399
+}
+
+/** Capability bits reported by LSS_FEATURE (0x2009), little-endian int32. */
+data class NikonLssFeature(val raw: Int) {
+    val hasConfigBt: Boolean get() = raw and (1 shl 3) != 0
+    val hasConfigWifi: Boolean get() = raw and (1 shl 4) != 0
+    val hasImageTransfer: Boolean get() = raw and (1 shl 5) != 0
+    val hasTime: Boolean get() = raw and (1 shl 6) != 0
+    val hasLocation: Boolean get() = raw and (1 shl 7) != 0
+    val hasCameraControl: Boolean get() = raw and (1 shl 11) != 0
+    val hasBtcCooperation: Boolean get() = raw and (1 shl 13) != 0
+
+    companion object {
+        fun parse(bytes: ByteArray?): NikonLssFeature? {
+            if (bytes == null || bytes.size < 4) return null
+            val raw = (bytes[0].toInt() and 0xFF) or ((bytes[1].toInt() and 0xFF) shl 8) or
+                ((bytes[2].toInt() and 0xFF) shl 16) or ((bytes[3].toInt() and 0xFF) shl 24)
+            return NikonLssFeature(raw)
+        }
+    }
+}
+
+/** Encodes the 10-byte CURRENT_TIME payload (year LE, M, D, h, m, s, DST, tzHours, tzMinutes). */
+fun nikonCurrentTimePayload(timeMillis: Long = System.currentTimeMillis()): ByteArray {
+    val zone = ZoneId.systemDefault()
+    val zdt = Instant.ofEpochMilli(timeMillis).atZone(zone)
+    val totalOffsetMinutes = zone.rules.getOffset(Instant.ofEpochMilli(timeMillis)).totalSeconds / 60
+    val dstMinutes = if (zone.rules.isDaylightSavings(Instant.ofEpochMilli(timeMillis))) 60 else 0
+    val standardOffset = totalOffsetMinutes - dstMinutes
+    val buf = ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN)
+    buf.putShort(zdt.year.toShort())
+    buf.put(zdt.monthValue.toByte())
+    buf.put(zdt.dayOfMonth.toByte())
+    buf.put(zdt.hour.toByte())
+    buf.put(zdt.minute.toByte())
+    buf.put(zdt.second.toByte())
+    buf.put((dstMinutes / 60).toByte())
+    buf.put((standardOffset / 60).toByte())
+    buf.put((standardOffset % 60).toByte())
+    return buf.array()
+}
+
+/** Key codes accepted by the LSS Control Point for Control (0x2021). */
+object NikonBleKey {
+    const val POWER = 1
+    const val SHUTTER_HALF = 2
+    const val SHUTTER_RELEASE = 3
+    const val MOVIE_REC = 4
+    const val MENU = 5
+    const val PLAYBACK = 6
+    const val SELECTOR_OK = 7
+    const val SELECTOR_UP = 8
+    const val SELECTOR_DOWN = 9
+    const val SELECTOR_RIGHT = 10
+    const val SELECTOR_LEFT = 11
+    const val PLAYBACK_ZOOM_IN = 12
+    const val PLAYBACK_ZOOM_OUT = 13
+
+    const val OP_FEATURE = 1
+    const val OP_CONFIGURATION = 0x10
+    const val OP_REMOTE_CONTROL_MODE = 0x11
+    const val OP_KEY_EVENT = 0x12
+    const val OP_SHOOTING_INFO = 0x13
+    const val OP_SHOOTING_EVENT = 0x14
+    const val OP_PLAYBACK_EVENT = 0x15
+
+    const val KEY_OFF = 0
+    const val KEY_ON = 1
+
+    /** [len u16][op][0][keyCode][operation]. */
+    fun keyEvent(keyCode: Int, operation: Int): ByteArray = byteArrayOf(
+        6, 0, OP_KEY_EVENT.toByte(), 0, keyCode.toByte(), operation.toByte(),
+    )
+
+    /** [len u16][op][0][mode]; mode 1 enables remote control. */
+    fun remoteControlMode(enabled: Boolean): ByteArray = byteArrayOf(
+        5, 0, OP_REMOTE_CONTROL_MODE.toByte(), 0, if (enabled) 1 else 0,
+    )
+
+    fun featureQuery(): ByteArray = byteArrayOf(4, 0, OP_FEATURE.toByte(), 0)
+
+    fun configurationQuery(): ByteArray = byteArrayOf(4, 0, OP_CONFIGURATION.toByte(), 0)
 }
 
 /** 17-byte smart-device pairing frame (little-endian on the wire). */

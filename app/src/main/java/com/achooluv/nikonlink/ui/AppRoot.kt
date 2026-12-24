@@ -67,6 +67,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.achooluv.nikonlink.ConnState
 import com.achooluv.nikonlink.NikonLinkRepository
+import com.achooluv.nikonlink.geo.BluetoothCameraManager
+import com.achooluv.nikonlink.geo.NikonBleManager
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -83,6 +85,12 @@ private enum class RootTab(val key: String, val label: String, val icon: ImageVe
 fun AppRoot(repo: NikonLinkRepository) {
     var tabKey by rememberSaveable { mutableStateOf(RootTab.CONNECT.key) }
     var settingsPageRequest by rememberSaveable { mutableStateOf<String?>(null) }
+    var showBluetooth by rememberSaveable { mutableStateOf(false) }
+    val appContext = LocalContext.current.applicationContext
+    val bleManager = remember { NikonBleManager.get(appContext) }
+    val bleState by bleManager.state.collectAsStateWithLifecycle()
+    val btCameraManager = remember { BluetoothCameraManager.get(appContext) }
+    LaunchedEffect(bleState) { btCameraManager.onBleStateChanged(bleState) }
     val cloudEnabled by repo.settings.cloudEnabled.collectAsStateWithLifecycle()
     val tabs = remember(cloudEnabled) {
         RootTab.entries.filter { it != RootTab.CLOUD || cloudEnabled }
@@ -112,6 +120,7 @@ fun AppRoot(repo: NikonLinkRepository) {
     BackHandler(enabled = activeTab != RootTab.CONNECT) { tabKey = RootTab.CONNECT.key }
     BackHandler(enabled = tryOnRecipe != null) { tryOnRecipe = null }
     BackHandler(enabled = filterImage != null) { filterImage = null }
+    BackHandler(enabled = showBluetooth) { showBluetooth = false }
 
     // Heartbeat interval is relaxed while the app is in the background.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -202,6 +211,7 @@ fun AppRoot(repo: NikonLinkRepository) {
                                 settingsPageRequest = SETTINGS_PAGE_USAGE
                                 tabKey = RootTab.SETTINGS.key
                             },
+                            onOpenBluetooth = { showBluetooth = true },
                         )
                         RootTab.BROWSE -> BrowseScreen(repo, onFilterImage = { filterImage = it })
                         RootTab.REMOTE -> if (connected) {
@@ -239,6 +249,18 @@ fun AppRoot(repo: NikonLinkRepository) {
         ) {
             Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
                 lastTryOn?.let { recipe -> TryOnScreen(recipe = recipe, onClose = { tryOnRecipe = null }) }
+            }
+        }
+
+        if (showBluetooth) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Ink)
+                    .statusBarsPadding()
+                    .pointerInput(Unit) { detectTapGestures { } },
+            ) {
+                BluetoothLinkScreen(onBack = { showBluetooth = false })
             }
         }
     }
