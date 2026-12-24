@@ -1,4 +1,13 @@
 package com.achooluv.nikonlink.ui
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -204,6 +213,32 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
         else -> note
     }
 
+    // Rhythm-game style exit: first tap explains, second tap within 1.8 s exits.
+    var exitHintVisible by remember { mutableStateOf(false) }
+    var exitHintNonce by remember { mutableIntStateOf(0) }
+    var lastExitTapMs by remember { mutableLongStateOf(0L) }
+    val handleExitTap: () -> Unit = {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastExitTapMs in 0..1800L) {
+            lastExitTapMs = 0L
+            exitHintVisible = false
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onExit?.invoke()
+        } else {
+            lastExitTapMs = now
+            exitHintVisible = true
+            exitHintNonce += 1
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    LaunchedEffect(exitHintNonce) {
+        if (exitHintVisible) {
+            delay(1800)
+            exitHintVisible = false
+            lastExitTapMs = 0L
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         LiveViewport(
             repo = repo,
@@ -229,9 +264,9 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
             }
         }
 
-        // Compact translucent top bar: double-tap back at the far left, parameters
-        // laid out horizontally across the rest of the row. No big blank strip.
-        Row(
+        // Compact translucent top bar: back pinned at the far-left cutout-safe edge,
+        // parameter chips centred across the screen (scrollable when they overflow).
+        Box(
             Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
@@ -239,102 +274,122 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                 .background(
                     Brush.verticalGradient(listOf(Color(0xCC000000), Color(0x22000000))),
                 )
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
         ) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val stripWidth = (maxWidth - 112.dp).coerceAtLeast(120.dp)
+                val keys = listOf("mode", "aperture", "iso", "shutter", "ev", "wb", "drive", "focus")
+                val items = keys.mapNotNull { key -> controls.find { it.key == key } }
+                Row(
+                    Modifier
+                        .align(Alignment.Center)
+                        .width(stripWidth)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items.forEach { control ->
+                        val active = activeControl?.key == control.key
+                        val writable = control.writable && control.options.isNotEmpty()
+                        val chipBg by animateColorAsState(
+                            targetValue = if (active) NikonYellow else Color(0x66000000),
+                            animationSpec = tween(180),
+                            label = "chipBg",
+                        )
+                        val chipFg by animateColorAsState(
+                            targetValue = if (active) Color.Black else Color.White,
+                            animationSpec = tween(180),
+                            label = "chipFg",
+                        )
+                        Row(
+                            Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(17.dp))
+                                .background(chipBg)
+                                .border(
+                                    1.dp,
+                                    if (active) Color.Transparent else Color.White.copy(alpha = 0.14f),
+                                    RoundedCornerShape(17.dp),
+                                )
+                                .clickable {
+                                    if (!writable) {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "「${control.label}」当前只读，相机不允许调节",
+                                            android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
+                                    } else {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        editing = if (activeControl?.key == control.key) null else control
+                                    }
+                                }
+                                .padding(horizontal = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                control.label,
+                                color = if (active) Color.Black.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.62f),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                repo.controlLabel(control),
+                                color = if (!writable && !active) Color.White.copy(alpha = 0.38f) else chipFg,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
             if (onExit != null) {
                 Box(
                     Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 8.dp)
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(Color(0x66000000))
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onExit()
-                                },
-                            )
-                        },
+                        .background(if (exitHintVisible) Color(0xE6FFFFFF) else Color(0x66000000))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { handleExitTap() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "双击返回",
-                        tint = Color.White,
+                        contentDescription = "返回，连点两次退出",
+                        tint = if (exitHintVisible) Color.Black else Color.White,
                         modifier = Modifier.size(20.dp),
                     )
-                }
-                Spacer(Modifier.width(8.dp))
-            }
-            val keys = listOf("mode", "aperture", "iso", "shutter", "ev", "wb", "drive", "focus")
-            val items = keys.mapNotNull { key -> controls.find { it.key == key } }
-            Row(
-                Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                items.forEach { control ->
-                    val active = activeControl?.key == control.key
-                    val writable = control.writable && control.options.isNotEmpty()
-                    val chipBg by animateColorAsState(
-                        targetValue = if (active) NikonYellow else Color(0x66000000),
-                        animationSpec = tween(180),
-                        label = "chipBg",
-                    )
-                    val chipFg by animateColorAsState(
-                        targetValue = if (active) Color.Black else Color.White,
-                        animationSpec = tween(180),
-                        label = "chipFg",
-                    )
-                    Row(
-                        Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(17.dp))
-                            .background(chipBg)
-                            .border(
-                                1.dp,
-                                if (active) Color.Transparent else Color.White.copy(alpha = 0.14f),
-                                RoundedCornerShape(17.dp),
-                            )
-                            .clickable {
-                                if (!writable) {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        "「${control.label}」当前只读，相机不允许调节",
-                                        android.widget.Toast.LENGTH_SHORT,
-                                    ).show()
-                                } else {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    editing = if (activeControl?.key == control.key) null else control
-                                }
-                            }
-                            .padding(horizontal = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            control.label,
-                            color = if (active) Color.Black.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.62f),
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            repo.controlLabel(control),
-                            color = if (!writable && !active) Color.White.copy(alpha = 0.38f) else chipFg,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
                 }
             }
         }
 
-        // Bottom stack: ruler appears only after tapping a parameter, then the control bar.
+        // First-tap confirmation pill (fades/scales in, auto-dismisses with the window).
+        AnimatedVisibility(
+            visible = exitHintVisible,
+            enter = fadeIn(tween(140)) + scaleIn(tween(200), initialScale = 0.85f),
+            exit = fadeOut(tween(180)) + scaleOut(tween(160), targetScale = 0.92f),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 54.dp),
+        ) {
+            Text(
+                "再点一次退出",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xCC1C1C1E))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+
+        // Bottom stack: ruler appears only after tapping a parameter, then status, then
+        // the balanced control bar (AF + tools left, shutter centred, timer right).
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -371,84 +426,96 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                     }
                 }
             }
-            Row(
+            AnimatedVisibility(
+                visible = !statusText.isNullOrBlank(),
+                enter = fadeIn(tween(180)) + expandVertically(tween(200), expandFrom = Alignment.Bottom),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(160), shrinkTowards = Alignment.Bottom),
+            ) {
+                val text = statusText.orEmpty()
+                Text(
+                    text,
+                    color = when (capture) {
+                        NikonLinkRepository.CaptureState.Failed -> Ember
+                        NikonLinkRepository.CaptureState.Done -> NikonYellow
+                        else -> Color.White
+                    },
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 32.dp)
+                        .padding(bottom = 4.dp),
+                )
+            }
+            Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(66.dp)
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .height(74.dp)
+                    .padding(horizontal = 16.dp),
             ) {
-                // AF
-                Box(
-                    Modifier
-                        .size(46.dp)
-                        .graphicsLayer {
-                            scaleX = afScale
-                            scaleY = afScale
-                        }
-                        .clip(CircleShape)
-                        .background(if (afPressed) Color.White else Color(0x59FFFFFF))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                        .pointerInput(busy) {
-                            awaitEachGesture {
-                                if (busy) return@awaitEachGesture
-                                awaitFirstDown().also { it.consume() }
-                                afPressed = true
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                repo.afOn()
-                                try {
-                                    waitForUpOrCancellation()
-                                } finally {
-                                    afPressed = false
-                                }
+                // Left: AF + tools
+                Row(
+                    Modifier.align(Alignment.CenterStart),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(46.dp)
+                            .graphicsLayer {
+                                scaleX = afScale
+                                scaleY = afScale
                             }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        "AF",
-                        color = if (afPressed) Color.Black else Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                            .clip(CircleShape)
+                            .background(if (afPressed) Color.White else Color(0x59FFFFFF))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .pointerInput(busy) {
+                                awaitEachGesture {
+                                    if (busy) return@awaitEachGesture
+                                    awaitFirstDown().also { it.consume() }
+                                    afPressed = true
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    repo.afOn()
+                                    try {
+                                        waitForUpOrCancellation()
+                                    } finally {
+                                        afPressed = false
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "AF",
+                            color = if (afPressed) Color.Black else Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x59000000))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .clickable { showTools = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Tune,
+                            contentDescription = "工具",
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
                 }
-                Spacer(Modifier.width(10.dp))
+
+                // Centre: shutter (iOS camera style white ring + solid core)
                 Box(
                     Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x59000000))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                        .clickable { showTools = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Rounded.Tune,
-                        contentDescription = "工具",
-                        tint = Color.White,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
-                if (!statusText.isNullOrBlank()) {
-                    Text(
-                        statusText,
-                        color = when (capture) {
-                            NikonLinkRepository.CaptureState.Failed -> Ember
-                            NikonLinkRepository.CaptureState.Done -> NikonYellow
-                            else -> Color.White
-                        },
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-                // Shutter (iOS camera style: white ring + solid core, right side)
-                Box(
-                    Modifier
+                        .align(Alignment.Center)
                         .size(58.dp)
                         .clip(CircleShape)
                         .border(3.dp, if (busy) Color.White.copy(alpha = 0.4f) else Color.White, CircleShape)
@@ -483,6 +550,38 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                             .clip(CircleShape)
                             .background(if (busy) Color.White.copy(alpha = 0.35f) else Color.White),
                     )
+                }
+
+                // Right: self-timer quick button
+                Box(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(if (selfTimer > 0) Color(0x59FFFFFF) else Color(0x59000000))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            editingDelay = true
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selfTimer > 0) {
+                        Text(
+                            "${selfTimer}s",
+                            color = NikonYellow,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Rounded.Timer,
+                            contentDescription = "延迟拍摄",
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
                 }
             }
         }
@@ -604,10 +703,12 @@ private fun InlineRulerPicker(
     val options = control.options
     if (options.isEmpty()) return
     val initial = options.indexOfFirst { it.raw == control.current }.let { if (it < 0) 0 else it }
-    var position by remember(control.key, options.size) { mutableFloatStateOf(initial.toFloat()) }
+    val scope = rememberCoroutineScope()
+    // Detented wheel: every step snaps onto an exact value (the camera is not stepless).
+    val wheel = remember(control.key, options.size) { Animatable(initial.toFloat()) }
+    var dragTarget by remember(control.key, options.size) { mutableFloatStateOf(initial.toFloat()) }
     var dragging by remember(control.key) { mutableStateOf(false) }
-    var lastHapticIndex by remember(control.key, options.size) { mutableStateOf(initial) }
-    val centered = position.roundToInt().coerceIn(0, options.lastIndex)
+    val centered = wheel.value.roundToInt().coerceIn(0, options.lastIndex)
     val density = androidx.compose.ui.platform.LocalDensity.current
     val stepDp = when {
         options.size <= 8 -> 46.dp
@@ -621,7 +722,10 @@ private fun InlineRulerPicker(
     LaunchedEffect(control.current, control.key, options.size) {
         if (!dragging) {
             val idx = options.indexOfFirst { it.raw == control.current }
-            if (idx >= 0 && idx != position.roundToInt()) position = idx.toFloat()
+            if (idx >= 0 && idx != wheel.value.roundToInt()) {
+                dragTarget = idx.toFloat()
+                wheel.animateTo(idx.toFloat(), spring(dampingRatio = 0.82f, stiffness = 520f))
+            }
         }
     }
 
@@ -635,7 +739,7 @@ private fun InlineRulerPicker(
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
             )
-            Text("拖动滚轮 · 松手生效", color = Color(0x80FFFFFF), fontSize = 8.sp, maxLines = 1)
+            Text("逐格吸附 · 松手生效", color = Color(0x80FFFFFF), fontSize = 8.sp, maxLines = 1)
         }
         Box(
             Modifier
@@ -643,22 +747,37 @@ private fun InlineRulerPicker(
                 .height(84.dp)
                 .pointerInput(control.key, options.size) {
                     detectDragGestures(
-                        onDragStart = { dragging = true },
+                        onDragStart = {
+                            dragging = true
+                            dragTarget = wheel.value
+                        },
                         onDragEnd = {
                             dragging = false
-                            val target = position.roundToInt().coerceIn(0, options.lastIndex)
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val target = dragTarget.roundToInt().coerceIn(0, options.lastIndex)
+                            scope.launch {
+                                wheel.animateTo(target.toFloat(), spring(dampingRatio = 0.72f, stiffness = 820f))
+                            }
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             repo.setControl(control, options[target].raw)
                         },
-                        onDragCancel = { dragging = false },
+                        onDragCancel = {
+                            dragging = false
+                            val target = dragTarget.roundToInt().coerceIn(0, options.lastIndex)
+                            scope.launch {
+                                wheel.animateTo(target.toFloat(), spring(dampingRatio = 0.72f, stiffness = 820f))
+                            }
+                        },
                     ) { change, dragAmount ->
                         change.consume()
-                        position = (position - dragAmount.x / stepPx)
-                            .coerceIn(0f, options.lastIndex.toFloat())
-                        val now = position.roundToInt()
-                        if (now != lastHapticIndex) {
-                            lastHapticIndex = now
+                        val oldSnap = dragTarget.roundToInt().coerceIn(0, options.lastIndex)
+                        dragTarget = (dragTarget - dragAmount.x / stepPx).coerceIn(0f, options.lastIndex.toFloat())
+                        val newSnap = dragTarget.roundToInt().coerceIn(0, options.lastIndex)
+                        if (newSnap != oldSnap) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            // Snap straight onto the exact notch; dragging past the half-step moves on.
+                            scope.launch {
+                                wheel.animateTo(newSnap.toFloat(), spring(dampingRatio = 0.7f, stiffness = 920f))
+                            }
                         }
                     }
                 },
@@ -666,8 +785,9 @@ private fun InlineRulerPicker(
             Canvas(Modifier.fillMaxSize()) {
                 val centerX = size.width / 2f
                 val visible = (size.width / stepPx / 2f).toInt() + 2
-                val base = position.roundToInt()
-                val frac = position - base
+                val pos = wheel.value
+                val base = pos.roundToInt()
+                val frac = pos - base
                 val textPaint = android.graphics.Paint().apply {
                     color = android.graphics.Color.WHITE
                     textSize = 9.sp.toPx()
@@ -682,7 +802,7 @@ private fun InlineRulerPicker(
                     val major = i % labelEvery == 0
                     drawLine(
                         color = if (i == centered) NikonYellow else Color(0x66FFFFFF),
-                        start = androidx.compose.ui.geometry.Offset(x, if (major) 16f else 30f),
+                        start = androidx.compose.ui.geometry.Offset(x, if (major) 12f else 28f),
                         end = androidx.compose.ui.geometry.Offset(x, size.height - 20f),
                         strokeWidth = if (major) 2f else 1.5f,
                     )
@@ -692,11 +812,19 @@ private fun InlineRulerPicker(
                         )
                     }
                 }
+                // Centre pointer + notch line: reads like a gear tooth landing on the scale.
+                val pointer = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(centerX - 6.dp.toPx(), 0f)
+                    lineTo(centerX + 6.dp.toPx(), 0f)
+                    lineTo(centerX, 8.dp.toPx())
+                    close()
+                }
+                drawPath(pointer, NikonYellow)
                 drawLine(
-                    color = NikonYellow,
-                    start = androidx.compose.ui.geometry.Offset(centerX, 0f),
-                    end = androidx.compose.ui.geometry.Offset(centerX, size.height),
-                    strokeWidth = 3f,
+                    color = NikonYellow.copy(alpha = 0.85f),
+                    start = androidx.compose.ui.geometry.Offset(centerX, 8.dp.toPx()),
+                    end = androidx.compose.ui.geometry.Offset(centerX, size.height - 20f),
+                    strokeWidth = 2f,
                 )
             }
         }
@@ -710,7 +838,6 @@ private fun InlineRulerPicker(
         }
     }
 }
-
 @Composable
 private fun ToolIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1172,11 +1299,12 @@ private fun RulerPicker(
 ) {
     if (options.isEmpty()) return
     val initial = options.indexOfFirst { it.raw == currentRaw }.let { if (it < 0) 0 else it }
-    var position by remember(label, options) { mutableFloatStateOf(initial.toFloat()) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val wheel = remember(label, options) { Animatable(initial.toFloat()) }
+    var dragTarget by remember(label, options) { mutableFloatStateOf(initial.toFloat()) }
     val labelEvery = if (options.size <= 12) 1 else 5
 
-    val centered = position.roundToInt().coerceIn(0, options.lastIndex)
+    val centered = wheel.value.roundToInt().coerceIn(0, options.lastIndex)
     val density = androidx.compose.ui.platform.LocalDensity.current
     // Few options need wider spacing so every label stays readable.
     val stepDp = if (options.size <= 8) 56.dp else 22.dp
@@ -1215,29 +1343,39 @@ private fun RulerPicker(
                 .height(84.dp)
                 .pointerInput(label, options) {
                     detectDragGestures(
-                        onDragStart = { },
+                        onDragStart = { dragTarget = wheel.value },
                         onDragEnd = {
-                            val target = position.roundToInt().coerceIn(0, options.lastIndex)
+                            val target = dragTarget.roundToInt().coerceIn(0, options.lastIndex)
                             scope.launch {
-                                animate(position, target.toFloat(), animationSpec = tween(120)) { value, _ ->
-                                    position = value
-                                }
+                                wheel.animateTo(target.toFloat(), spring(dampingRatio = 0.72f, stiffness = 820f))
                             }
                         },
-                        onDragCancel = { },
+                        onDragCancel = {
+                            val target = dragTarget.roundToInt().coerceIn(0, options.lastIndex)
+                            scope.launch {
+                                wheel.animateTo(target.toFloat(), spring(dampingRatio = 0.72f, stiffness = 820f))
+                            }
+                        },
                     ) { change, dragAmount ->
                         change.consume()
-                        position = (position - dragAmount.x / stepPx)
-                            .coerceIn(0f, options.lastIndex.toFloat())
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val oldSnap = dragTarget.roundToInt().coerceIn(0, options.lastIndex)
+                        dragTarget = (dragTarget - dragAmount.x / stepPx).coerceIn(0f, options.lastIndex.toFloat())
+                        val newSnap = dragTarget.roundToInt().coerceIn(0, options.lastIndex)
+                        if (newSnap != oldSnap) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch {
+                                wheel.animateTo(newSnap.toFloat(), spring(dampingRatio = 0.7f, stiffness = 920f))
+                            }
+                        }
                     }
                 },
         ) {
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
                 val centerX = size.width / 2f
                 val visible = (size.width / stepPx / 2f).toInt() + 2
-                val base = position.roundToInt()
-                val frac = position - base
+                val pos = wheel.value
+                val base = pos.roundToInt()
+                val frac = pos - base
                 val textPaint = android.graphics.Paint().apply {
                     color = android.graphics.Color.WHITE
                     textSize = 9.sp.toPx()
@@ -1252,7 +1390,7 @@ private fun RulerPicker(
                     val major = i % labelEvery == 0
                     drawLine(
                         color = if (i == centered) NikonYellow else Color(0x66FFFFFF),
-                        start = androidx.compose.ui.geometry.Offset(x, if (major) 18f else 30f),
+                        start = androidx.compose.ui.geometry.Offset(x, if (major) 12f else 28f),
                         end = androidx.compose.ui.geometry.Offset(x, size.height - 22f),
                         strokeWidth = if (major) 2f else 1.5f,
                     )
@@ -1262,24 +1400,30 @@ private fun RulerPicker(
                         )
                     }
                 }
+                val pointer = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(centerX - 6.dp.toPx(), 0f)
+                    lineTo(centerX + 6.dp.toPx(), 0f)
+                    lineTo(centerX, 8.dp.toPx())
+                    close()
+                }
+                drawPath(pointer, NikonYellow)
                 drawLine(
-                    color = NikonYellow,
-                    start = androidx.compose.ui.geometry.Offset(centerX, 0f),
-                    end = androidx.compose.ui.geometry.Offset(centerX, size.height),
-                    strokeWidth = 3f,
+                    color = NikonYellow.copy(alpha = 0.85f),
+                    start = androidx.compose.ui.geometry.Offset(centerX, 8.dp.toPx()),
+                    end = androidx.compose.ui.geometry.Offset(centerX, size.height - 22f),
+                    strokeWidth = 2f,
                 )
             }
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            "拖动刻度选择，点右上角「完成」生效",
+            "逐格吸附 · 点右上角「完成」生效",
             color = NikonLinkTheme.colors.dim,
             fontSize = 11.sp,
         )
         Spacer(Modifier.height(20.dp))
     }
 }
-
 private val LIVE_VIEW_SUPPORTED = listOf(
     "Z9", "Z8", "Z7II", "Z7", "Z6III", "Z6II", "Z6",
     "Z5II", "Z5IIC", "Z50II", "Z30", "Zf", "ZR", "D6", "D780",

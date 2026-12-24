@@ -439,9 +439,9 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 130.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 130.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(visible, key = { it.key }) { item ->
                         ThumbCell(
@@ -607,7 +607,7 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
         cameraViewerIndex?.let { idx ->
             CameraPhotoViewer(
                 repo = repo,
-                entries = visible.map { it.primary.handle to it.primary.name },
+                entries = visible.map { CameraPreviewEntry(it.primary.handle, it.primary.name, it.size) },
                 startIndex = idx,
                 onClose = { cameraViewerIndex = null },
             )
@@ -681,45 +681,49 @@ private fun ThumbCell(
         }
     }
 
-    Box(
-        Modifier
-            .aspectRatio(1f)
-            .clip(endfieldCut(7.dp))
-            .background(InkCard)
-            .border(
-                width = if (selected) 2.dp else 1.dp,
-                color = if (selected) NikonYellow else NikonLinkTheme.colors.line,
-                shape = endfieldCut(7.dp),
-            )
-            .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
-    ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = item.name,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-            )
-        } else {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    item.primary.extension.ifBlank { "IMG" },
-                    color = PaperDim,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(endfieldCut(7.dp))
+                .background(InkCard)
+                .border(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) NikonYellow else Color.White.copy(alpha = 0.06f),
+                    shape = endfieldCut(7.dp),
                 )
-            }
-        }
-
-        Row(
-            Modifier.fillMaxWidth().padding(6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
-            Badge(item.badge, filled = selected)
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = item.name,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        item.primary.extension.ifBlank { "IMG" },
+                        color = PaperDim,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            // Only a tiny format tag (RAW / JPG / MOV) sits on the thumbnail;
+            // size lives inside the viewer and the filename sits below the image.
+            Box(Modifier.align(Alignment.TopStart).padding(5.dp)) {
+                Badge(item.badge, filled = selected)
+            }
             if (imported) {
                 Box(
                     Modifier
-                        .size(18.dp)
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(15.dp)
                         .background(Color(0xCC0B0B0C), CircleShape)
                         .border(1.dp, Mint.copy(alpha = 0.6f), CircleShape),
                     contentAlignment = Alignment.Center,
@@ -728,69 +732,60 @@ private fun ThumbCell(
                         Icons.Rounded.Check,
                         contentDescription = "已下载",
                         tint = Mint,
-                        modifier = Modifier.size(11.dp),
+                        modifier = Modifier.size(9.dp),
                     )
                 }
             } else if (downloading) {
                 Box(
                     Modifier
-                        .size(18.dp)
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(15.dp)
                         .background(Color(0xCC0B0B0C), CircleShape)
                         .border(1.dp, NikonYellow.copy(alpha = 0.7f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(11.dp),
-                        strokeWidth = 1.5.dp,
+                        modifier = Modifier.size(9.dp),
+                        strokeWidth = 1.2.dp,
                         color = NikonYellow,
                     )
                 }
             }
-        }
 
-        Column(
-            Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .background(Color(0xB3000000))
-                .padding(start = 7.dp, end = 6.dp, top = 6.dp, bottom = 3.dp),
-        ) {
-            Text(
-                item.name,
-                color = Paper,
-                fontSize = 9.sp,
-                lineHeight = 9.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(3.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(formatBytes(item.size), color = PaperDim, fontSize = 8.5.sp, lineHeight = 8.5.sp)
+            if (onPlay != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x33FFFFFF))
+                        .clickable { onPlay() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (item.primary.kind == FileKind.MOVIE) Icons.Rounded.PlayArrow else Icons.Rounded.Palette,
+                        contentDescription = if (item.primary.kind == FileKind.MOVIE) "播放视频" else "套用滤镜",
+                        tint = NikonYellow,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
             }
         }
-
-        if (onPlay != null) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 8.dp, bottom = 8.dp)
-                    .size(16.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x33FFFFFF))
-                    .clickable { onPlay() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    if (item.primary.kind == FileKind.MOVIE) Icons.Rounded.PlayArrow else Icons.Rounded.Palette,
-                    contentDescription = if (item.primary.kind == FileKind.MOVIE) "播放视频" else "套用滤镜",
-                    tint = NikonYellow,
-                    modifier = Modifier.size(13.dp),
-                )
-            }
-        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            item.name,
+            color = if (selected) NikonYellow else Paper.copy(alpha = 0.86f),
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+        )
     }
 }
-
 @Composable
 private fun SelectionBar(
     modifier: Modifier = Modifier,

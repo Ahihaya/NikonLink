@@ -467,10 +467,16 @@ internal fun ZoomableImage(bitmap: Bitmap, modifier: Modifier = Modifier) {
 }
 
 /** In-app zoomable preview for files still on the camera card (uses camera thumbnails). */
+data class CameraPreviewEntry(
+    val handle: Int,
+    val name: String,
+    val size: Long,
+)
+
 @Composable
 fun CameraPhotoViewer(
     repo: com.achooluv.nikonlink.NikonLinkRepository,
-    entries: List<Pair<Int, String>>,
+    entries: List<CameraPreviewEntry>,
     startIndex: Int,
     onClose: () -> Unit,
 ) {
@@ -491,7 +497,7 @@ fun CameraPhotoViewer(
                 modifier = Modifier.fillMaxSize(),
                 beyondViewportPageCount = 1,
             ) { page ->
-                val (handle, name) = entries[page]
+                val (handle, name) = entries[page].let { it.handle to it.name }
                 val bitmap by produceState<Bitmap?>(initialValue = null, handle) {
                     value = withContext(Dispatchers.IO) {
                         val bytes = repo.thumbnail(handle)
@@ -535,7 +541,7 @@ fun CameraPhotoViewer(
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                         Text(
-                            current?.second ?: "",
+                            current?.name ?: "",
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -544,7 +550,9 @@ fun CameraPhotoViewer(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "${pagerState.currentPage + 1} / ${entries.size} · 相机缩略图预览",
+                            current?.let {
+                                "${pagerState.currentPage + 1} / ${entries.size} · ${com.achooluv.nikonlink.camera.formatBytes(it.size)} · 相机缩略图"
+                            } ?: "${pagerState.currentPage + 1} / ${entries.size}",
                             color = Color.White.copy(alpha = 0.75f),
                             fontSize = 12.sp,
                             maxLines = 1,

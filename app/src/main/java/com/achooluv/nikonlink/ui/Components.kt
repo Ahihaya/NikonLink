@@ -110,25 +110,25 @@ fun SectionTitle(text: String) {
     }
 }
 
-/** Compact rounded badge; auto width so labels like RAW+JPG are never clipped. */
+/** Tiny rounded format tag (RAW / JPG / MOV); auto width so nothing is clipped. */
 @Composable
 fun Badge(text: String, filled: Boolean = false) {
     Box(
         Modifier
-            .heightIn(min = 18.dp)
-            .widthIn(min = 30.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (filled) NikonYellow else Color.Black.copy(alpha = 0.62f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .heightIn(min = 15.dp)
+            .widthIn(min = 24.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (filled) NikonYellow else Color.Black.copy(alpha = 0.55f))
+            .padding(horizontal = 4.dp, vertical = 1.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
-            color = if (filled) Color.Black else Color.White,
+            color = if (filled) Color.Black else Color.White.copy(alpha = 0.92f),
             fontFamily = SairaFont,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.2.sp,
+            fontSize = 7.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.1.sp,
             textAlign = TextAlign.Center,
             maxLines = 1,
             softWrap = false,
