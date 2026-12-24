@@ -206,3 +206,83 @@ val tutorialSectionsSta = listOf(
         ),
     ),
 )
+
+/** Compact three-step card for Bluetooth passive auto-receive. */
+val threeStepBt = listOf(
+    TutorialStep(
+        1,
+        "相机打开蓝牙配对",
+        "相机：MENU → 连接至智能设备 → 配对（蓝牙）→ 开始配对。\n" +
+            "Z6II / Z7II / Z30 / Zfc 等 EXPEED 6 机型在「设定菜单 → 连接至智能设备」或「网络菜单 → 连接至智能设备」里；" +
+            "Z8 / Z9 / Z50II 等新机型在「网络菜单 → 连接至智能设备 → 配对（蓝牙）」。",
+    ),
+    TutorialStep(
+        2,
+        "在 App 里配对一次",
+        "连接页切到「蓝牙」→ 点「扫描并配对相机」→ 点相机名称；手机弹窗点「配对」，相机屏幕核对同一配对码后按 OK。\n" +
+            "配对完成后自动进入「待命中」，之后不需要再点任何按钮，也不需要打开这个页面。",
+    ),
+    TutorialStep(
+        3,
+        "在相机上标记要发送的照片",
+        "相机：MENU → 连接至智能设备 → 选择发送（蓝牙）→「自动选择发送」设为开，或用「手动选择发送」逐张标记。\n" +
+            "相机会把标记的照片压成约 2MP 的 JPG，通过经典蓝牙自动推送到手机。",
+    ),
+)
+
+/** Detailed notes for Bluetooth auto-receive (collapsible in the guide). */
+val tutorialSectionsBt = listOf(
+    TutorialSection(
+        title = "自动接收怎么工作",
+        steps = listOf(
+            TutorialStep(
+                1,
+                "常驻待命，无需操作",
+                "配对后 App 会保持后台蓝牙接收服务（通知栏会显示一条 NikonLink 通知），锁屏或切到别的页面也能接收。",
+            ),
+            TutorialStep(
+                2,
+                "相机会主动回连",
+                "只有当相机上存在待发送的标记照片时，相机才会通过经典蓝牙主动回连手机并开始传输；传完自动恢复待命，不会占用 Wi-Fi。",
+            ),
+            TutorialStep(
+                3,
+                "照片保存在哪里",
+                "收到的 2MP JPG 保存在手机 Pictures/NikonLink，可在「浏览 → 本机」全屏查看、双指缩放、左右滑动切换、分享或删除。",
+            ),
+        ),
+    ),
+    TutorialSection(
+        title = "省电与休眠",
+        steps = listOf(
+            TutorialStep(
+                1,
+                "关机 / 休眠后继续发送",
+                "在相机菜单打开「关机时上传 / Send While Off」（连接至智能设备 → 选择发送 → 关机时上传），否则相机关机或休眠后不会自动发送。",
+            ),
+            TutorialStep(
+                2,
+                "允许 App 后台运行",
+                "在系统设置里允许 NikonLink 后台运行、关闭电池优化，并保留通知栏的蓝牙接收通知；否则锁屏后系统可能冻结接收。",
+            ),
+            TutorialStep(
+                3,
+                "蓝牙与 Wi-Fi 遥控的分工",
+                "蓝牙只负责被动接收标记照片，没有取景、快门和参数控制；实时取景、遥控快门、参数调节需要 Wi-Fi（热点或同网）。两者可以同时配对同一台相机。",
+            ),
+        ),
+    ),
+    TutorialSection(
+        title = "收不到时",
+        steps = listOf(
+            TutorialStep(1, "确认相机上确实有标记照片", "相机回放里应能看到待发送图标；「自动选择发送」需要先在相机侧开启。"),
+            TutorialStep(2, "重新配对", "在连接页蓝牙模式点「重新配对相机」，或先在手机系统蓝牙里「忽略」相机后再重新配对。"),
+            TutorialStep(
+                3,
+                "检查系统权限",
+                "Android 12+ 需要「附近的设备」权限，Android 10–11 需要定位权限；如果之前拒绝过，请到 系统设置 → 应用 → NikonLink → 权限 里重新打开。",
+            ),
+            TutorialStep(4, "传输中断", "接收时让相机与手机保持 1–3 米内；如果中断，等相机重新进入「选择发送」后会自动重试。"),
+        ),
+    ),
+)

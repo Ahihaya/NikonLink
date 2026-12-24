@@ -4,7 +4,14 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -210,6 +217,7 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
     var filterMenu by remember { mutableStateOf(false) }
     var timeMenu by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf(setOf<String>()) }
+    var cameraViewerIndex by remember { mutableStateOf<Int?>(null) }
     var pendingDelete by remember { mutableStateOf<List<CameraFile>?>(null) }
     val thumbs = BrowseThumbCache.store
 
@@ -254,24 +262,30 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                ThreeColorStrip(width = 48.dp)
-                Spacer(Modifier.height(6.dp))
-                Eyebrow("// LIBRARY")
-                Text("浏览", color = Paper, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    when {
+                    "浏览",
+                    color = Paper,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
+                )
+                Spacer(Modifier.height(3.dp))
+                AnimatedContent(
+                    targetState = when {
                         viewMode == BrowseView.LOCAL -> "本机相册 · 蓝牙接收与已导入照片"
                         !connected -> "相机未连接"
                         busy && files.isEmpty() -> "正在读取存储卡…"
                         filter == LibraryFilter.MARKED ->
                             if (queueSupported) "相机上标记了 ${queue.size} 个 · 按相机 i 键可标记" else "这台相机不支持标记队列"
                         filter == LibraryFilter.NEW -> "${visible.size} 个未下载 · 可全选后一键下载"
-                        else -> "${visible.size} 个文件 · 预览使用相机 JPEG 缩略图"
+                        else -> "${visible.size} 个文件 · 点击查看大图，长按多选"
                     },
-                    color = NikonLinkTheme.colors.dim,
-                    fontSize = 11.sp,
-                )
+                    transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
+                    label = "browseSubtitle",
+                ) { line ->
+                    Text(line, color = NikonLinkTheme.colors.dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (viewMode == BrowseView.CAMERA && connected && visible.isNotEmpty()) {
                 TextButton(onClick = { selection = visible.map { it.key }.toSet() }) {
@@ -301,35 +315,15 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
         }
 
         // Camera card / local album switch
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 8.dp)
-                .height(34.dp)
-                .background(Ink)
-                .border(1.dp, InkLine),
-        ) {
-            BrowseView.entries.forEach { option ->
-                val active = option == viewMode
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .background(if (active) Paper else Color.Transparent)
-                        .clickable {
-                            viewMode = option
-                            selection = emptySet()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        option.label,
-                        color = if (active) Ink else PaperDim,
-                        fontSize = 12.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                    )
-                }
-            }
+        Box(Modifier.padding(horizontal = 20.dp).padding(top = 10.dp)) {
+            IosSegmentedControl(
+                options = BrowseView.entries.map { it.label },
+                selectedIndex = BrowseView.entries.indexOf(viewMode),
+                onSelect = {
+                    viewMode = BrowseView.entries[it]
+                    selection = emptySet()
+                },
+            )
         }
 
         if (viewMode == BrowseView.CAMERA) {
@@ -417,7 +411,12 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
         }
 
         Box(Modifier.weight(1f)) {
-            if (viewMode == BrowseView.LOCAL) {
+            AnimatedContent(
+                targetState = viewMode,
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(130)) },
+                label = "browseView",
+            ) { mode ->
+            if (mode == BrowseView.LOCAL) {
                 LocalGallery(Modifier.fillMaxSize())
             } else if (!connected) {
                 EmptyState("先连接相机", "连接成功后，这里会显示存储卡里的照片、视频与 RAW。")
@@ -459,10 +458,15 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                             },
                             enabled = !busy && !deleting,
                             onClick = {
-                                selection = if (item.key in selection) {
-                                    selection - item.key
+                                if (selection.isNotEmpty()) {
+                                    selection = if (item.key in selection) selection - item.key else selection + item.key
                                 } else {
-                                    selection + item.key
+                                    cameraViewerIndex = visible.indexOf(item).takeIf { it >= 0 }
+                                }
+                            },
+                            onLongClick = {
+                                if (!busy && !deleting) {
+                                    selection = if (item.key in selection) selection - item.key else selection + item.key
                                 }
                             },
                             // With Nikon Imaging Cloud disabled only videos keep their
@@ -597,6 +601,16 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                     },
                 )
             }
+            }
+        }
+
+        cameraViewerIndex?.let { idx ->
+            CameraPhotoViewer(
+                repo = repo,
+                entries = visible.map { it.primary.handle to it.primary.name },
+                startIndex = idx,
+                onClose = { cameraViewerIndex = null },
+            )
         }
     }
 }
@@ -633,6 +647,7 @@ private fun SkeletonGrid() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ThumbCell(
     item: LibraryItem,
@@ -643,6 +658,7 @@ private fun ThumbCell(
     load: suspend () -> ByteArray?,
     enabled: Boolean = true,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     onPlay: (() -> Unit)? = null,
 ) {
     val bitmap = store.state(item.primary.handle).value
@@ -675,7 +691,7 @@ private fun ThumbCell(
                 color = if (selected) NikonYellow else NikonLinkTheme.colors.line,
                 shape = endfieldCut(7.dp),
             )
-            .clickable(enabled = enabled, onClick = onClick),
+            .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
     ) {
         if (bitmap != null) {
             Image(

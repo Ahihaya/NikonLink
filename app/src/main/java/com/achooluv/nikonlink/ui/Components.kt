@@ -2,9 +2,18 @@
 
 package com.achooluv.nikonlink.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,15 +21,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CutCornerShape
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -32,46 +42,42 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Endfield corner cut: only pressable things get their bottom-right corner cut off. */
-fun endfieldCut(cut: Dp = 8.dp) = CutCornerShape(bottomEnd = cut)
-
-/** 3-color strip marking the start of a screen. */
-@Composable
-fun ThreeColorStrip(modifier: Modifier = Modifier, width: Dp = 64.dp) {
-    Row(modifier.width(width).height(3.dp)) {
-        Box(Modifier.weight(1f).height(3.dp).background(EndfieldTriA))
-        Box(Modifier.weight(1f).height(3.dp).background(EndfieldTriB))
-        Box(Modifier.weight(1f).height(3.dp).background(EndfieldTriC))
-    }
+/** Apple-style continuous corner radius (kept under the historical helper name). */
+fun endfieldCut(cut: Dp = 8.dp): RoundedCornerShape {
+    val radius = (cut.value + 4f).coerceIn(6f, 18f)
+    return RoundedCornerShape(radius.dp)
 }
 
-/** Wide uppercase Latin eyebrow, e.g. "// CONNECTION". */
+/** No-op retained for old call sites; Apple style uses plain large titles. */
+@Composable
+fun ThreeColorStrip(modifier: Modifier = Modifier, width: Dp = 64.dp) = Unit
+
+/** Small secondary label, iOS grouped-section style. */
 @Composable
 fun Eyebrow(text: String, color: Color = PaperDim, modifier: Modifier = Modifier) {
     Text(
-        text = text.uppercase(),
+        text = text.removePrefix("// ").uppercase(),
         color = color,
         fontFamily = SairaFont,
-        fontSize = 10.sp,
+        fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = 1.6.sp,
+        letterSpacing = 0.6.sp,
         modifier = modifier,
     )
 }
 
-/** Flat hairline panel — square corners, no shadow/gradient. */
+/** Rounded grouped card (iOS inset grouped style). */
 @Composable
 fun NikonCard(
     modifier: Modifier = Modifier,
     contentPadding: Int = 16,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
-    val colors = NikonLinkTheme.colors
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RectangleShape,
-        color = colors.card,
-        border = androidx.compose.foundation.BorderStroke(1.dp, colors.line),
+        shape = RoundedCornerShape(20.dp),
+        color = InkCard,
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
     ) {
         Column(Modifier.padding(contentPadding.dp), content = content)
     }
@@ -79,12 +85,11 @@ fun NikonCard(
 
 /** Small label used above values. */
 @Composable
-fun Caption(text: String, color: Color = NikonLinkTheme.colors.dim) {
+fun Caption(text: String, color: Color = PaperDim) {
     Text(
         text = text,
         color = color,
-        fontSize = 10.sp,
-        letterSpacing = 0.4.sp,
+        fontSize = 11.sp,
         fontWeight = FontWeight.Medium,
     )
 }
@@ -99,82 +104,72 @@ fun SectionTitle(text: String) {
         Text(
             text = text,
             color = Paper,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
         )
     }
 }
 
-/** Compact tag with a cut bottom-right corner. */
+/** Compact rounded badge; auto width so labels like RAW+JPG are never clipped. */
 @Composable
 fun Badge(text: String, filled: Boolean = false) {
-    val colors = NikonLinkTheme.colors
     Box(
         Modifier
-            .height(17.dp)
-            .widthIn(min = 32.dp)
-            .clip(endfieldCut(5.dp))
-            .background(if (filled) colors.accent else EndfieldChip)
-            .padding(horizontal = 6.dp),
+            .heightIn(min = 18.dp)
+            .widthIn(min = 30.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (filled) NikonYellow else Color.Black.copy(alpha = 0.62f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = text.uppercase(),
-            color = if (filled) Color(0xFF161616) else Paper,
+            text = text,
+            color = if (filled) Color.Black else Color.White,
             fontFamily = SairaFont,
-            fontSize = 8.sp,
+            fontSize = 9.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 0.6.sp,
+            letterSpacing = 0.2.sp,
             textAlign = TextAlign.Center,
             maxLines = 1,
+            softWrap = false,
         )
     }
 }
 
-/** Thin squared progress bar (signal yellow fill on a rule-colored track). */
+/** Thin progress bar with rounded ends. */
 @Composable
 fun ThinProgress(fraction: Float, modifier: Modifier = Modifier) {
     Box(
         modifier
             .fillMaxWidth()
-            .height(3.dp)
+            .height(4.dp)
+            .clip(RoundedCornerShape(2.dp))
             .background(InkLine),
     ) {
         Box(
             Modifier
                 .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                .height(3.dp)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
                 .background(NikonYellow),
         )
     }
 }
 
-private fun screenEyebrow(title: String): String = when (title) {
-    "连接" -> "// CONNECTION"
-    "浏览" -> "// LIBRARY"
-    "遥控" -> "// REMOTE"
-    "云创" -> "// CLOUD"
-    "设置" -> "// SETTINGS"
-    else -> "// NIKONLINK"
-}
-
 @Composable
 fun ScreenHeader(title: String, subtitle: String? = null) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-        ThreeColorStrip()
         Spacer(Modifier.height(8.dp))
-        Eyebrow(screenEyebrow(title))
-        Spacer(Modifier.height(2.dp))
         Text(
             title,
             color = Paper,
-            fontSize = 26.sp,
+            fontSize = 32.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 0.sp,
+            letterSpacing = -0.3.sp,
         )
         if (subtitle != null) {
             Spacer(Modifier.height(4.dp))
-            Text(subtitle, color = NikonLinkTheme.colors.dim, fontSize = 12.sp, lineHeight = 18.sp)
+            Text(subtitle, color = PaperDim, fontSize = 13.sp, lineHeight = 18.sp)
         }
     }
 }
@@ -186,7 +181,8 @@ fun Mono(text: String, color: Color = Paper, size: Int = 13) {
         color = color,
         fontSize = size.sp,
         fontFamily = SairaFont,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.2.sp,
     )
 }
 
@@ -196,22 +192,88 @@ fun MetaRow(label: String, value: String, accent: Boolean = false) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 7.dp),
+            .padding(vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, color = PaperDim, fontSize = 11.sp, modifier = Modifier.weight(1f))
+        Text(label, color = PaperDim, fontSize = 13.sp, modifier = Modifier.weight(1f))
         Text(
             value,
             color = if (accent) NikonYellow else Paper,
             fontFamily = SairaFont,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
             textAlign = TextAlign.End,
         )
     }
 }
 
-/** Segmented selector: the current segment flips to a filled paper block (not yellow). */
+/** iOS-style segmented control with a sliding selection pill. */
+@Composable
+fun IosSegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 40.dp,
+) {
+    if (options.isEmpty()) return
+    val radius = height * 0.28f
+    val innerRadius = (height - 4.dp) * 0.24f
+    BoxWithConstraints(
+        modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(radius))
+            .background(EndfieldChip)
+            .padding(2.dp),
+    ) {
+        val count = options.size
+        val itemWidth = maxWidth / count
+        val offset by animateDpAsState(
+            targetValue = itemWidth * selectedIndex.coerceIn(0, count - 1),
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f),
+            label = "iosSegOffset",
+        )
+        Box(
+            Modifier
+                .offset(x = offset)
+                .width(itemWidth)
+                .height(height - 4.dp)
+                .clip(RoundedCornerShape(innerRadius))
+                .background(Color(0xFF636366)),
+        )
+        Row(Modifier.fillMaxSize()) {
+            options.forEachIndexed { index, label ->
+                val active = index == selectedIndex
+                val textColor by animateColorAsState(
+                    targetValue = if (active) Color.White else PaperDim,
+                    animationSpec = tween(180),
+                    label = "iosSegText",
+                )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onSelect(index) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = textColor,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** iOS-style segmented control with animated selection fill. */
 @Composable
 fun ModeSelectorRow(
     mode: com.achooluv.nikonlink.data.ConnectMode,
@@ -223,25 +285,35 @@ fun ModeSelectorRow(
         modifier
             .fillMaxWidth()
             .height(40.dp)
-            .background(Ink, RectangleShape)
-            .border(1.dp, InkLine)
-            .alpha(if (enabled) 1f else 0.45f),
+            .clip(RoundedCornerShape(11.dp))
+            .background(EndfieldChip)
+            .alpha(if (enabled) 1f else 0.45f)
+            .padding(2.dp),
     ) {
         com.achooluv.nikonlink.data.ConnectMode.entries.forEach { option ->
             val selected = option == mode
+            val bg by animateColorAsState(
+                targetValue = if (selected) Color(0xFF636366) else Color.Transparent,
+                label = "modeSeg",
+            )
             Box(
                 Modifier
                     .weight(1f)
-                    .height(40.dp)
-                    .background(if (selected) Paper else Color.Transparent)
-                    .clickable(enabled = enabled) { onChange(option) },
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(bg)
+                    .clickable(
+                        enabled = enabled,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onChange(option) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     option.shortLabel,
-                    color = if (selected) Ink else PaperDim,
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (selected) Color.White else PaperDim,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 )
             }
         }

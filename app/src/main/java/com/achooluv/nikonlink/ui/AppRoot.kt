@@ -3,6 +3,14 @@ package com.achooluv.nikonlink.ui
 import android.app.Activity
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -165,68 +173,83 @@ fun AppRoot(repo: NikonLinkRepository) {
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 if (!remoteFullScreen) {
-                    Column {
-                        HorizontalDivider(thickness = 1.dp, color = InkLine)
+                    Column(Modifier.fillMaxWidth().background(Ink.copy(alpha = 0.96f))) {
+                        HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.14f))
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .background(Ink)
                                 .navigationBarsPadding()
-                                .height(74.dp),
+                                .height(56.dp)
+                                .padding(horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             tabs.forEach { tab ->
                                 val selected = tab == activeTab
+                                val tint by animateColorAsState(
+                                    targetValue = if (selected) NikonYellow else PaperDim,
+                                    animationSpec = tween(200),
+                                    label = "tabTint",
+                                )
+                                val iconScale by animateFloatAsState(
+                                    targetValue = if (selected) 1.1f else 1f,
+                                    animationSpec = spring(dampingRatio = 0.5f, stiffness = 520f),
+                                    label = "tabScale",
+                                )
                                 Column(
                                     Modifier
                                         .weight(1f)
                                         .fillMaxHeight()
-                                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                                        .clip(if (selected) endfieldCut(7.dp) else RectangleShape)
-                                        .background(if (selected) NikonYellow else Color.Transparent)
-                                        .clickable { tabKey = tab.key },
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) { tabKey = tab.key },
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center,
                                 ) {
                                     Icon(
                                         tab.icon,
                                         contentDescription = tab.label,
-                                        tint = if (selected) Ink else PaperDim,
-                                        modifier = Modifier.size(18.dp),
+                                        tint = tint,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            },
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        tab.english,
-                                        color = if (selected) Ink else PaperDim,
-                                        fontFamily = SairaFont,
-                                        fontSize = 7.sp,
-                                        lineHeight = 8.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.8.sp,
-                                    )
-                                    Text(
                                         tab.label,
-                                        color = if (selected) Ink else PaperDim,
-                                        fontSize = 9.sp,
-                                        lineHeight = 11.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        color = tint,
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
                                     )
                                 }
                             }
                         }
                     }
                 }
-            },
-        ) { inner ->
-            Box(
-                if (remoteFullScreen) {
+            },        ) { inner ->
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = {
+                    val forward = targetState.ordinal > initialState.ordinal
+                    val dir = if (forward) 1 else -1
+                    (fadeIn(tween(230)) + slideInHorizontally(tween(260)) { it * dir / 16 }) togetherWith
+                        fadeOut(tween(140))
+                },
+                label = "tabContent",
+                modifier = if (remoteFullScreen) {
                     Modifier.fillMaxSize()
                 } else {
                     Modifier.fillMaxSize().padding(inner).statusBarsPadding()
                 },
-            ) {
-                tabStates.SaveableStateProvider(activeTab.key) {
-                    when (activeTab) {
+            ) { tab ->
+                tabStates.SaveableStateProvider(tab.key) {
+                    when (tab) {
                         RootTab.CONNECT -> ConnectScreen(
                             repo = repo,
                             onRemote = { tabKey = RootTab.REMOTE.key },
@@ -251,7 +274,6 @@ fun AppRoot(repo: NikonLinkRepository) {
                 }
             }
         }
-
         AnimatedVisibility(
             visible = filterImage != null,
             enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { height -> height / 14 },

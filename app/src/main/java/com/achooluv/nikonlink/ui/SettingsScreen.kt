@@ -94,7 +94,7 @@ internal const val SETTINGS_PAGE_USAGE = "USAGE"
 
 /** Detail pages settings drills into. */
 private enum class SettingsPage(val title: String) {
-    USAGE("使用方式"),
+    USAGE("连接方式查看"),
     TRANSPORT("传输"),
     CONNECTION("连接"),
     GEO("蓝牙定位"),
@@ -203,8 +203,9 @@ fun SettingsScreen(
                         showUpdate = true
                     }
                 },
-                onOpenRepo = { openUrl(context, "https://github.com/AchooLuv/NikonLink") },
-                onOpenBlog = { openUrl(context, "https://my.muri.life") },
+                onOpenRepo = { openUrl(context, "https://github.com/Ahihaya/NikonLink") },
+                onOpenIssues = { openUrl(context, "https://github.com/Ahihaya/NikonLink/issues") },
+                onOpenUpstream = { openUrl(context, "https://github.com/AchooLuv/NikonLink") },
             )
         } else {
             SettingsDetail(
@@ -339,7 +340,8 @@ private fun SettingsHome(
     onOpen: (SettingsPage) -> Unit,
     onVersionClick: () -> Unit,
     onOpenRepo: () -> Unit,
-    onOpenBlog: () -> Unit,
+    onOpenIssues: () -> Unit,
+    onOpenUpstream: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("设置", "改动立即生效，无需保存")
@@ -353,8 +355,8 @@ private fun SettingsHome(
             Spacer(Modifier.height(18.dp))
             NikonCard(contentPadding = 6) {
                 SettingsRow(
-                    title = "使用方式",
-                    value = "三步连上相机",
+                    title = "连接方式",
+                    value = "热点 · 同网 · 蓝牙",
                     onClick = { onOpen(SettingsPage.USAGE) },
                 )
                 RowDivider()
@@ -404,7 +406,8 @@ private fun SettingsHome(
                 updateState = updateState,
                 onVersionClick = onVersionClick,
                 onOpenRepo = onOpenRepo,
-                onOpenBlog = onOpenBlog,
+                onOpenIssues = onOpenIssues,
+                onOpenUpstream = onOpenUpstream,
             )
             Spacer(Modifier.height(40.dp))
         }
@@ -517,55 +520,90 @@ private fun SettingsDetail(
     }
 }
 
+private val usageGuideKeys = listOf("ap", "sta", "bt")
+private val usageGuideLabels = listOf("热点", "同网", "蓝牙")
+
 @Composable
 private fun UsagePanel(
     connectionMode: ConnectMode,
     onConnectionModeChange: (ConnectMode) -> Unit,
 ) {
-    // The mode selector here is the real connection-mode switch; the connect
-    // page just links here and follows whatever is chosen.
-    val guideMode = connectionMode
+    var guide by rememberSaveable {
+        mutableStateOf(if (connectionMode == ConnectMode.STA) "sta" else "ap")
+    }
     var expandedKey by rememberSaveable { mutableStateOf<String?>(null) }
-    val steps = if (guideMode == ConnectMode.AP) threeStepAp else threeStepSta
-    val details = (if (guideMode == ConnectMode.AP) tutorialSectionsAp else tutorialSectionsSta)
-        .filter { it.title != "第一次连接" }
+    val steps = when (guide) {
+        "bt" -> threeStepBt
+        "sta" -> threeStepSta
+        else -> threeStepAp
+    }
+    val details = when (guide) {
+        "bt" -> tutorialSectionsBt
+        "sta" -> tutorialSectionsSta
+        else -> tutorialSectionsAp
+    }.filter { it.title != "第一次连接" }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(4.dp))
         Caption("连接方式")
         Spacer(Modifier.height(8.dp))
-        ModeSelectorRow(
-            mode = connectionMode,
-            onChange = onConnectionModeChange,
+        IosSegmentedControl(
+            options = usageGuideLabels,
+            selectedIndex = usageGuideKeys.indexOf(guide).coerceAtLeast(0),
+            onSelect = { index ->
+                val key = usageGuideKeys.getOrElse(index) { "ap" }
+                guide = key
+                expandedKey = null
+                when (key) {
+                    "sta" -> if (connectionMode != ConnectMode.STA) onConnectionModeChange(ConnectMode.STA)
+                    "ap" -> if (connectionMode != ConnectMode.AP) onConnectionModeChange(ConnectMode.AP)
+                }
+            },
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            if (guideMode == ConnectMode.AP) {
-                "相机热点：手机直接连相机。切换后连接页立即按当前方式连接。"
-            } else {
-                "同一 Wi-Fi：相机和手机都连路由器，连上后手机还能正常上网。切换后连接页立即生效。"
+            when (guide) {
+                "bt" -> "蓝牙：被动自动接收相机标记的 2MP JPG，不需要操作；实时取景与遥控仍使用 Wi-Fi。"
+                "sta" -> "同一 Wi-Fi：相机和手机都连路由器，连上后手机还能正常上网。切换后连接页立即生效。"
+                else -> "相机热点：手机直接连相机。切换后连接页立即按当前方式连接。"
             },
             color = NikonLinkTheme.colors.dim,
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
         )
         Spacer(Modifier.height(16.dp))
 
-        NikonCard(contentPadding = 18) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(NikonYellow),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("三步连上相机", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        AnimatedContent(
+            targetState = guide,
+            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(130)) },
+            label = "usageGuide",
+        ) { currentGuide ->
+            val currentSteps = when (currentGuide) {
+                "bt" -> threeStepBt
+                "sta" -> threeStepSta
+                else -> threeStepAp
             }
-            Spacer(Modifier.height(14.dp))
-            steps.forEachIndexed { index, step ->
-                TutorialStepRow(step, compact = false)
-                if (index != steps.lastIndex) Spacer(Modifier.height(16.dp))
+            NikonCard(contentPadding = 18) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(NikonYellow),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (currentGuide == "bt") "三步开启蓝牙接收" else "三步连上相机",
+                        color = Paper,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                currentSteps.forEachIndexed { index, step ->
+                    TutorialStepRow(step, compact = false)
+                    if (index != currentSteps.lastIndex) Spacer(Modifier.height(16.dp))
+                }
             }
         }
 
@@ -573,13 +611,13 @@ private fun UsagePanel(
         SectionTitle("详细说明")
         Spacer(Modifier.height(10.dp))
         details.forEach { section ->
-            val key = "${guideMode.name}:${section.title}"
+            val key = "$guide:${section.title}"
             val open = expandedKey == key
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                shape = endfieldCut(7.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = InkCard,
-                border = androidx.compose.foundation.BorderStroke(1.dp, NikonLinkTheme.colors.line),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     Row(
@@ -592,27 +630,21 @@ private fun UsagePanel(
                         Text(
                             section.title,
                             color = Paper,
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            if (open) "收起" else "查看",
-                            color = if (open) NikonYellow else PaperDim,
-                            fontSize = 11.sp,
-                        )
-                        Spacer(Modifier.width(4.dp))
                         Icon(
                             if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                             contentDescription = if (open) "收起" else "展开",
-                            tint = if (open) NikonYellow else PaperDim,
-                            modifier = Modifier.size(18.dp),
+                            tint = PaperDim,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     AnimatedVisibility(
                         visible = open,
-                        enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                        exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+                        enter = expandVertically(tween(240)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(200)) + fadeOut(tween(120)),
                     ) {
                         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                             section.steps.forEachIndexed { index, step ->
@@ -626,7 +658,6 @@ private fun UsagePanel(
         }
     }
 }
-
 @Composable
 private fun TutorialStepRow(step: TutorialStep, compact: Boolean) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -700,34 +731,13 @@ private fun TransportPanel(
     NikonCard {
         Caption("下载画质")
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TransferQuality.entries.forEach { option ->
-                val selected = transferQuality == option
-                FilterChip(
-                    selected = selected,
-                    onClick = { onTransferQuality(option) },
-                    label = {
-                        Text(
-                            if (option == TransferQuality.ORIGINAL) "原图（完整文件）" else "压缩 JPG（约 2MP）",
-                            fontSize = 12.sp,
-                        )
-                    },
-                    shape = endfieldCut(7.dp),
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = Ink,
-                        labelColor = PaperDim,
-                        selectedContainerColor = NikonYellow,
-                        selectedLabelColor = Color(0xFF161200),
-                    ),
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = selected,
-                        borderColor = NikonLinkTheme.colors.line,
-                        selectedBorderColor = NikonYellow,
-                    ),
-                )
-            }
-        }
+        IosSegmentedControl(
+            options = listOf("原图", "压缩 JPG · 约 2MP"),
+            selectedIndex = if (transferQuality == TransferQuality.COMPRESSED) 1 else 0,
+            onSelect = { idx ->
+                onTransferQuality(if (idx == 1) TransferQuality.COMPRESSED else TransferQuality.ORIGINAL)
+            },
+        )
         Spacer(Modifier.height(10.dp))
         Text(
             "压缩 JPG 类似 SnapBridge 的即时分享：照片下载后在手机上缩到长边 1920px（约 2MP）再压缩，" +
@@ -758,33 +768,12 @@ private fun TransportPanel(
         Caption("分块大小")
         Spacer(Modifier.height(10.dp))
         // Five equal segments: never wraps, even on narrow screens or large fonts.
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            SettingsStore.CHUNK_CHOICES.forEach { size ->
-                val selected = chunk == size
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .clip(endfieldCut(7.dp))
-                        .background(if (selected) NikonYellow else Ink)
-                        .border(
-                            width = 1.dp,
-                            color = if (selected) NikonYellow else NikonLinkTheme.colors.line,
-                            shape = endfieldCut(7.dp),
-                        )
-                        .clickable { onChunk(size) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = SettingsStore.chunkLabel(size),
-                        color = if (selected) Color(0xFF161200) else PaperDim,
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
+        IosSegmentedControl(
+            options = SettingsStore.CHUNK_CHOICES.map { SettingsStore.chunkLabel(it) },
+            selectedIndex = SettingsStore.CHUNK_CHOICES.indexOf(chunk).coerceAtLeast(0),
+            onSelect = { idx -> SettingsStore.CHUNK_CHOICES.getOrNull(idx)?.let(onChunk) },
+            height = 38.dp,
+        )
         Spacer(Modifier.height(10.dp))
         Text(
             "块越大往返次数越少、速度越快；网络不稳时用 1–2 MiB 更平滑。断点续传始终按块边界恢复。",
@@ -1014,26 +1003,44 @@ private fun AboutCard(
     updateState: UpdateManager.State,
     onVersionClick: () -> Unit,
     onOpenRepo: () -> Unit,
-    onOpenBlog: () -> Unit,
+    onOpenIssues: () -> Unit,
+    onOpenUpstream: () -> Unit,
 ) {
     NikonCard {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("NikonLink", color = Paper, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("NikonLink", color = Paper, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "社区改版",
+                        color = NikonYellow,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(NikonYellow.copy(alpha = 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
                 Mono("v$versionName", color = PaperDim, size = 12)
-                UpdateBadge(state = updateState, onClick = onVersionClick)
             }
+            UpdateBadge(state = updateState, onClick = onVersionClick)
         }
-        Spacer(Modifier.height(6.dp))
-        Text("尼康 Z 系列无线图传 · PTP/IP 直连 · 云创滤镜预览", color = PaperDim, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "基于 AchooLuv/NikonLink 的社区改版：Apple 风格界面，支持 Wi-Fi 热点 / 同网遥控与蓝牙 2MP JPG 自动接收。",
+            color = PaperDim,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+        )
 
         Spacer(Modifier.height(16.dp))
-        AboutLink(label = "项目主页", value = "github.com/AchooLuv/NikonLink", onClick = onOpenRepo)
-        AboutLink(label = "作者博客", value = "my.muri.life", onClick = onOpenBlog)
+        AboutLink(label = "项目主页", value = "github.com/Ahihaya/NikonLink", onClick = onOpenRepo)
+        AboutLink(label = "问题反馈", value = "github.com/Ahihaya/NikonLink/issues", onClick = onOpenIssues)
+        AboutLink(label = "原作者", value = "github.com/AchooLuv/NikonLink", onClick = onOpenUpstream)
     }
 }
 
@@ -1055,16 +1062,21 @@ private fun AboutLink(label: String, value: String, onClick: () -> Unit) {
             label,
             color = PaperDim,
             fontSize = 12.sp,
-            modifier = Modifier.width(64.dp),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.width(72.dp),
         )
+        Spacer(Modifier.width(6.dp))
         Text(
             value,
             color = NikonYellow,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        Spacer(Modifier.width(4.dp))
         Icon(
             Icons.AutoMirrored.Rounded.OpenInNew,
             contentDescription = "在浏览器打开",
@@ -1091,8 +1103,19 @@ private fun SettingsRow(title: String, value: String, onClick: () -> Unit) {
             color = Paper,
             fontSize = 15.sp,
             fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
-        Text(value, color = NikonLinkTheme.colors.dim, fontSize = 12.sp)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            value,
+            color = NikonLinkTheme.colors.dim,
+            fontSize = 12.sp,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
         Spacer(Modifier.width(4.dp))
         Icon(
             Icons.Rounded.ChevronRight,
