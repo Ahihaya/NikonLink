@@ -25,6 +25,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -75,7 +83,7 @@ fun NikonCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = InkCard,
         border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
     ) {
@@ -104,8 +112,9 @@ fun SectionTitle(text: String) {
         Text(
             text = text,
             color = Paper,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp,
         )
     }
 }
@@ -163,9 +172,9 @@ fun ScreenHeader(title: String, subtitle: String? = null) {
         Text(
             title,
             color = Paper,
-            fontSize = 32.sp,
+            fontSize = 34.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = -0.3.sp,
+            letterSpacing = (-0.5).sp,
         )
         if (subtitle != null) {
             Spacer(Modifier.height(4.dp))
@@ -195,7 +204,16 @@ fun MetaRow(label: String, value: String, accent: Boolean = false) {
             .padding(vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, color = PaperDim, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text(
+            label,
+            color = PaperDim,
+            fontSize = 13.sp,
+            maxLines = 1,
+            softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.34f),
+        )
+        Spacer(Modifier.width(10.dp))
         Text(
             value,
             color = if (accent) NikonYellow else Paper,
@@ -203,6 +221,9 @@ fun MetaRow(label: String, value: String, accent: Boolean = false) {
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.66f),
         )
     }
 }
@@ -316,6 +337,51 @@ fun ModeSelectorRow(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 )
             }
+        }
+    }
+}
+
+/** iOS 26 style translucent glass circle button (top-right page actions). */
+@Composable
+fun GlassIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = Paper,
+    loading: Boolean = false,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.9f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 600f),
+        label = "glassBtn",
+    )
+    Box(
+        modifier
+            .size(40.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(Color(0x24FFFFFF))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+            .alpha(if (enabled) 1f else 0.4f)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = tint)
+        } else {
+            Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(20.dp))
         }
     }
 }

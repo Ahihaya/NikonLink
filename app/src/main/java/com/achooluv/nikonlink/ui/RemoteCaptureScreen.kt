@@ -1,6 +1,8 @@
 package com.achooluv.nikonlink.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,6 +39,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -239,6 +242,13 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
         }
     }
 
+    val cutoutInsets = WindowInsets.displayCutout
+    val cutoutLeft = with(androidx.compose.ui.platform.LocalDensity.current) {
+        cutoutInsets.getLeft(this, androidx.compose.ui.platform.LocalLayoutDirection.current).toDp()
+    }
+    val cutoutRight = with(androidx.compose.ui.platform.LocalDensity.current) {
+        cutoutInsets.getRight(this, androidx.compose.ui.platform.LocalLayoutDirection.current).toDp()
+    }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         LiveViewport(
             repo = repo,
@@ -264,94 +274,28 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
             }
         }
 
-        // Compact translucent top bar: back pinned at the far-left cutout-safe edge,
-        // parameter chips centred across the screen (scrollable when they overflow).
-        Box(
+        // ---------------- Left rail: back (top) + vertical parameter chips ----------------
+        Column(
             Modifier
-                .align(Alignment.TopStart)
-                .fillMaxWidth()
-                .height(48.dp)
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
                 .background(
-                    Brush.verticalGradient(listOf(Color(0xCC000000), Color(0x22000000))),
+                    Brush.horizontalGradient(
+                        listOf(Color(0xCC000000), Color(0x33000000), Color(0x00000000)),
+                    ),
                 )
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                .padding(start = cutoutLeft)
+                .width(84.dp)
+                .padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val stripWidth = (maxWidth - 112.dp).coerceAtLeast(120.dp)
-                val keys = listOf("mode", "aperture", "iso", "shutter", "ev", "wb", "drive", "focus")
-                val items = keys.mapNotNull { key -> controls.find { it.key == key } }
-                Row(
-                    Modifier
-                        .align(Alignment.Center)
-                        .width(stripWidth)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    items.forEach { control ->
-                        val active = activeControl?.key == control.key
-                        val writable = control.writable && control.options.isNotEmpty()
-                        val chipBg by animateColorAsState(
-                            targetValue = if (active) NikonYellow else Color(0x66000000),
-                            animationSpec = tween(180),
-                            label = "chipBg",
-                        )
-                        val chipFg by animateColorAsState(
-                            targetValue = if (active) Color.Black else Color.White,
-                            animationSpec = tween(180),
-                            label = "chipFg",
-                        )
-                        Row(
-                            Modifier
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(17.dp))
-                                .background(chipBg)
-                                .border(
-                                    1.dp,
-                                    if (active) Color.Transparent else Color.White.copy(alpha = 0.14f),
-                                    RoundedCornerShape(17.dp),
-                                )
-                                .clickable {
-                                    if (!writable) {
-                                        android.widget.Toast.makeText(
-                                            context,
-                                            "「${control.label}」当前只读，相机不允许调节",
-                                            android.widget.Toast.LENGTH_SHORT,
-                                        ).show()
-                                    } else {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        editing = if (activeControl?.key == control.key) null else control
-                                    }
-                                }
-                                .padding(horizontal = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                control.label,
-                                color = if (active) Color.Black.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.62f),
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                repo.controlLabel(control),
-                                color = if (!writable && !active) Color.White.copy(alpha = 0.38f) else chipFg,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
             if (onExit != null) {
                 Box(
                     Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = 8.dp)
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(if (exitHintVisible) Color(0xE6FFFFFF) else Color(0x66000000))
+                        .background(if (exitHintVisible) Color(0xE6FFFFFF) else Color(0x59000000))
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -365,223 +309,302 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                         modifier = Modifier.size(20.dp),
                     )
                 }
+                Spacer(Modifier.height(8.dp))
+            }
+            val keys = listOf("mode", "aperture", "iso", "shutter", "ev", "wb", "drive", "focus")
+            val items = keys.mapNotNull { key -> controls.find { it.key == key } }
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                items.forEach { control ->
+                    val active = activeControl?.key == control.key
+                    val writable = control.writable && control.options.isNotEmpty()
+                    val chipBg by animateColorAsState(
+                        targetValue = if (active) NikonYellow else Color(0x991C1C1E),
+                        animationSpec = tween(180),
+                        label = "chipBg",
+                    )
+                    val chipFg by animateColorAsState(
+                        targetValue = if (active) Color.Black else Color.White,
+                        animationSpec = tween(180),
+                        label = "chipFg",
+                    )
+                    val labelFg by animateColorAsState(
+                        targetValue = if (active) Color.Black.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.58f),
+                        animationSpec = tween(180),
+                        label = "chipLabel",
+                    )
+                    Column(
+                        Modifier
+                            .width(72.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(chipBg)
+                            .border(
+                                1.dp,
+                                if (active) Color.Transparent else Color.White.copy(alpha = 0.12f),
+                                RoundedCornerShape(14.dp),
+                            )
+                            .clickable {
+                                if (!writable) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "「${control.label}」当前只读，相机不允许调节",
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    editing = if (activeControl?.key == control.key) null else control
+                                }
+                            }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            control.label,
+                            color = labelFg,
+                            fontSize = 9.sp,
+                            lineHeight = 11.sp,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            repo.controlLabel(control),
+                            color = if (!writable && !active) Color.White.copy(alpha = 0.42f) else chipFg,
+                            fontSize = 12.sp,
+                            lineHeight = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
 
-        // First-tap confirmation pill (fades/scales in, auto-dismisses with the window).
+        // ---------------- Right rail: timer (top), shutter (centre), AF + tools (bottom) ----------------
+        Column(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color(0x00000000), Color(0x33000000), Color(0xCC000000)),
+                    ),
+                )
+                .padding(end = cutoutRight)
+                .width(88.dp)
+                .padding(vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // Self-timer
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (selfTimer > 0) Color(0x59FFFFFF) else Color(0x591C1C1E))
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        editingDelay = true
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selfTimer > 0) {
+                    Text(
+                        "${selfTimer}s",
+                        color = NikonYellow,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                } else {
+                    Icon(
+                        Icons.Rounded.Timer,
+                        contentDescription = "延迟拍摄",
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+
+            // Shutter (iOS camera style: white ring + solid core)
+            Box(
+                Modifier
+                    .size(62.dp)
+                    .clip(CircleShape)
+                    .border(3.5.dp, if (busy) Color.White.copy(alpha = 0.4f) else Color.White, CircleShape)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown().also { it.consume() }
+                            var burst = false
+                            val starter = scope.launch {
+                                delay(280)
+                                if (!repo.driveIsContinuousNow()) return@launch
+                                burst = true
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                repo.startBurst()
+                            }
+                            try {
+                                waitForUpOrCancellation()
+                            } finally {
+                                starter.cancel()
+                                if (burst) repo.stopBurst()
+                            }
+                            if (!burst) {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                repo.capture()
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(if (busy) Color.White.copy(alpha = 0.35f) else Color.White),
+                )
+            }
+
+            // AF + tools
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier
+                        .size(46.dp)
+                        .graphicsLayer {
+                            scaleX = afScale
+                            scaleY = afScale
+                        }
+                        .clip(CircleShape)
+                        .background(if (afPressed) Color.White else Color(0x59FFFFFF))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .pointerInput(busy) {
+                            awaitEachGesture {
+                                if (busy) return@awaitEachGesture
+                                awaitFirstDown().also { it.consume() }
+                                afPressed = true
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                repo.afOn()
+                                try {
+                                    waitForUpOrCancellation()
+                                } finally {
+                                    afPressed = false
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "AF",
+                        color = if (afPressed) Color.Black else Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Box(
+                    Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x591C1C1E))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .clickable { showTools = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Tune,
+                        contentDescription = "工具",
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+        }
+
+        // Status pill: top-centre, between the two rails.
+        AnimatedVisibility(
+            visible = !statusText.isNullOrBlank(),
+            enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { -it },
+            exit = fadeOut(tween(120)) + slideOutVertically(tween(150)) { -it },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 8.dp)
+                .padding(start = cutoutLeft + 96.dp, end = cutoutRight + 100.dp),
+        ) {
+            Text(
+                statusText.orEmpty(),
+                color = when (capture) {
+                    NikonLinkRepository.CaptureState.Failed -> Ember
+                    NikonLinkRepository.CaptureState.Done -> NikonYellow
+                    else -> Color.White
+                },
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xB31C1C1E))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+
+        // Rhythm-game style exit hint: first tap explains, second tap within 1.8 s exits.
         AnimatedVisibility(
             visible = exitHintVisible,
             enter = fadeIn(tween(140)) + scaleIn(tween(200), initialScale = 0.85f),
             exit = fadeOut(tween(180)) + scaleOut(tween(160), targetScale = 0.92f),
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 54.dp),
+            modifier = Modifier.align(Alignment.Center),
         ) {
             Text(
                 "再点一次退出",
                 color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xCC1C1C1E))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xE61C1C1E))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
             )
         }
 
-        // Bottom stack: ruler appears only after tapping a parameter, then status, then
-        // the balanced control bar (AF + tools left, shutter centred, timer right).
-        Column(
-            Modifier
+        // Detented ruler: floats at the bottom centre, between the rails.
+        AnimatedVisibility(
+            visible = activeControl != null,
+            enter = fadeIn(tween(160)) + slideInVertically(tween(240)) { it / 2 },
+            exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 },
+            modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0x00000000), Color(0xCC000000), Color(0xE6000000)),
-                    ),
-                )
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                .padding(start = cutoutLeft + 92.dp, end = cutoutRight + 96.dp, bottom = 10.dp),
         ) {
-            AnimatedVisibility(
-                visible = activeControl != null,
-                enter = expandVertically(tween(240), expandFrom = Alignment.Bottom) + fadeIn(tween(200)),
-                exit = shrinkVertically(tween(200), shrinkTowards = Alignment.Bottom) + fadeOut(tween(150)),
-            ) {
-                val selectedControl = activeControl
-                if (selectedControl != null) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(92.dp)
-                            .background(Color(0xB3000000))
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        InlineRulerPicker(
-                            control = selectedControl,
-                            repo = repo,
-                            haptics = haptics,
-                            onClose = { editing = null },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
-            }
-            AnimatedVisibility(
-                visible = !statusText.isNullOrBlank(),
-                enter = fadeIn(tween(180)) + expandVertically(tween(200), expandFrom = Alignment.Bottom),
-                exit = fadeOut(tween(120)) + shrinkVertically(tween(160), shrinkTowards = Alignment.Bottom),
-            ) {
-                val text = statusText.orEmpty()
-                Text(
-                    text,
-                    color = when (capture) {
-                        NikonLinkRepository.CaptureState.Failed -> Ember
-                        NikonLinkRepository.CaptureState.Done -> NikonYellow
-                        else -> Color.White
-                    },
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
+            val selectedControl = activeControl
+            if (selectedControl != null) {
+                Box(
+                    Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 32.dp)
-                        .padding(bottom = 4.dp),
-                )
-            }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(74.dp)
-                    .padding(horizontal = 16.dp),
-            ) {
-                // Left: AF + tools
-                Row(
-                    Modifier.align(Alignment.CenterStart),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier
-                            .size(46.dp)
-                            .graphicsLayer {
-                                scaleX = afScale
-                                scaleY = afScale
-                            }
-                            .clip(CircleShape)
-                            .background(if (afPressed) Color.White else Color(0x59FFFFFF))
-                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                            .pointerInput(busy) {
-                                awaitEachGesture {
-                                    if (busy) return@awaitEachGesture
-                                    awaitFirstDown().also { it.consume() }
-                                    afPressed = true
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    repo.afOn()
-                                    try {
-                                        waitForUpOrCancellation()
-                                    } finally {
-                                        afPressed = false
-                                    }
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            "AF",
-                            color = if (afPressed) Color.Black else Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(Color(0x59000000))
-                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                            .clickable { showTools = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Rounded.Tune,
-                            contentDescription = "工具",
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
-                }
-
-                // Centre: shutter (iOS camera style white ring + solid core)
-                Box(
-                    Modifier
-                        .align(Alignment.Center)
-                        .size(58.dp)
-                        .clip(CircleShape)
-                        .border(3.dp, if (busy) Color.White.copy(alpha = 0.4f) else Color.White, CircleShape)
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                awaitFirstDown().also { it.consume() }
-                                var burst = false
-                                val starter = scope.launch {
-                                    delay(280)
-                                    if (!repo.driveIsContinuousNow()) return@launch
-                                    burst = true
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    repo.startBurst()
-                                }
-                                try {
-                                    waitForUpOrCancellation()
-                                } finally {
-                                    starter.cancel()
-                                    if (burst) repo.stopBurst()
-                                }
-                                if (!burst) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    repo.capture()
-                                }
-                            }
-                        },
+                        .height(88.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xE01C1C1E))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(if (busy) Color.White.copy(alpha = 0.35f) else Color.White),
+                    InlineRulerPicker(
+                        control = selectedControl,
+                        repo = repo,
+                        haptics = haptics,
+                        onClose = { editing = null },
+                        modifier = Modifier.fillMaxSize(),
                     )
-                }
-
-                // Right: self-timer quick button
-                Box(
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(if (selfTimer > 0) Color(0x59FFFFFF) else Color(0x59000000))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                        .clickable {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            editingDelay = true
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (selfTimer > 0) {
-                        Text(
-                            "${selfTimer}s",
-                            color = NikonYellow,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                        )
-                    } else {
-                        Icon(
-                            Icons.Rounded.Timer,
-                            contentDescription = "延迟拍摄",
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
                 }
             }
         }

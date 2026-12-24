@@ -37,6 +37,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.SdCard
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -352,52 +359,56 @@ private fun SettingsHome(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp),
         ) {
-            Spacer(Modifier.height(18.dp))
-            NikonCard(contentPadding = 6) {
-                SettingsRow(
-                    title = "连接方式",
-                    value = "热点 · 同网 · 蓝牙",
-                    onClick = { onOpen(SettingsPage.USAGE) },
-                )
-                RowDivider()
-                SettingsRow(
-                    title = "传输",
-                    value = "自动拉取${if (autoPull) "开" else "关"} · " +
-                        if (transferQuality == TransferQuality.COMPRESSED) "压缩 JPG" else SettingsStore.chunkLabel(chunk),
-                    onClick = { onOpen(SettingsPage.TRANSPORT) },
-                )
-                RowDivider()
-                SettingsRow(
-                    title = "连接",
-                    value = if (keepAlive) "心跳 ${keepAliveSeconds}s" else "心跳关闭",
-                    onClick = { onOpen(SettingsPage.CONNECTION) },
-                )
-                RowDivider()
-                SettingsRow(
-                    title = "定位",
-                    value = "蓝牙 GPS",
-                    onClick = { onOpen(SettingsPage.GEO) },
-                )
-                RowDivider()
-                SettingsRow(
-                    title = "云创",
-                    value = if (cloudEnabled) "已开启" else "已关闭",
-                    onClick = { onOpen(SettingsPage.CLOUD) },
-                )
-                RowDivider()
-                SettingsRow(
-                    title = "存储",
-                    value = "Pictures / Movies",
-                    onClick = { onOpen(SettingsPage.STORAGE) },
-                )
-                RowDivider()
-                SettingsRow(
-                    title = "诊断",
-                    value = "复制诊断信息",
-                    onClick = { onOpen(SettingsPage.DIAGNOSTICS) },
-                )
-            }
-
+            Spacer(Modifier.height(10.dp))
+            SettingsRow(
+                icon = Icons.Rounded.Link,
+                title = "连接方式",
+                value = "热点 · 同网 · 蓝牙",
+                onClick = { onOpen(SettingsPage.USAGE) },
+            )
+            LibraryDivider()
+            SettingsRow(
+                icon = Icons.Rounded.SwapVert,
+                title = "传输",
+                value = "自动拉取${if (autoPull) "开" else "关"} · " +
+                    if (transferQuality == TransferQuality.COMPRESSED) "压缩 JPG" else SettingsStore.chunkLabel(chunk),
+                onClick = { onOpen(SettingsPage.TRANSPORT) },
+            )
+            LibraryDivider()
+            SettingsRow(
+                icon = Icons.Rounded.FavoriteBorder,
+                title = "连接",
+                value = if (keepAlive) "心跳 ${keepAliveSeconds}s" else "心跳关闭",
+                onClick = { onOpen(SettingsPage.CONNECTION) },
+            )
+            LibraryDivider()
+            SettingsRow(
+                icon = Icons.Rounded.LocationOn,
+                title = "定位",
+                value = "蓝牙 GPS",
+                onClick = { onOpen(SettingsPage.GEO) },
+            )
+            LibraryDivider()
+            SettingsRow(
+                icon = Icons.Rounded.Palette,
+                title = "云创",
+                value = if (cloudEnabled) "已开启" else "已关闭",
+                onClick = { onOpen(SettingsPage.CLOUD) },
+            )
+            LibraryDivider()
+            SettingsRow(
+                icon = Icons.Rounded.SdCard,
+                title = "存储",
+                value = "Pictures / Movies",
+                onClick = { onOpen(SettingsPage.STORAGE) },
+            )
+            LibraryDivider()
+            SettingsRow(
+                icon = Icons.Rounded.BugReport,
+                title = "诊断",
+                value = "复制诊断信息",
+                onClick = { onOpen(SettingsPage.DIAGNOSTICS) },
+            )
             Spacer(Modifier.height(24.dp))
             SectionTitle("关于")
             Spacer(Modifier.height(10.dp))
@@ -1088,21 +1099,29 @@ private fun AboutLink(label: String, value: String, onClick: () -> Unit) {
 
 /** One drilled-in row: title on the left, current value and a chevron on the right. */
 @Composable
-private fun SettingsRow(title: String, value: String, onClick: () -> Unit) {
+private fun SettingsRow(
+    title: String,
+    value: String,
+    onClick: () -> Unit,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(endfieldCut(7.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 16.dp),
+            .padding(vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = Paper, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(14.dp))
+        }
         Text(
             title,
             modifier = Modifier.weight(1f),
             color = Paper,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Normal,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
@@ -1110,22 +1129,30 @@ private fun SettingsRow(title: String, value: String, onClick: () -> Unit) {
         Spacer(Modifier.width(8.dp))
         Text(
             value,
-            color = NikonLinkTheme.colors.dim,
-            fontSize = 12.sp,
+            color = PaperDim,
+            fontSize = 13.sp,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(6.dp))
         Icon(
             Icons.Rounded.ChevronRight,
             contentDescription = null,
-            tint = PaperDim,
+            tint = PaperDim.copy(alpha = 0.55f),
             modifier = Modifier.size(18.dp),
         )
     }
 }
 
+@Composable
+private fun LibraryDivider() {
+    HorizontalDivider(
+        color = Color.White.copy(alpha = 0.12f),
+        thickness = 0.6.dp,
+        modifier = Modifier.padding(start = 36.dp),
+    )
+}
 @Composable
 private fun ActionRow(title: String, subtitle: String, onClick: () -> Unit) {
     Column(

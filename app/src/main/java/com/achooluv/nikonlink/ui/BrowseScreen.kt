@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -258,7 +259,7 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
 
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 6.dp),
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -266,9 +267,9 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                 Text(
                     "浏览",
                     color = Paper,
-                    fontSize = 32.sp,
+                    fontSize = 34.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp,
+                    letterSpacing = (-0.5).sp,
                 )
                 Spacer(Modifier.height(3.dp))
                 AnimatedContent(
@@ -289,29 +290,20 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
             }
             if (viewMode == BrowseView.CAMERA && connected && visible.isNotEmpty()) {
                 TextButton(onClick = { selection = visible.map { it.key }.toSet() }) {
-                    Text("全选", color = PaperDim, fontSize = 12.sp)
+                    Text("全选", color = PaperDim, fontSize = 13.sp)
                 }
             }
-            IconButton(
+            Spacer(Modifier.width(4.dp))
+            GlassIconButton(
+                icon = Icons.Rounded.Refresh,
+                contentDescription = "刷新",
                 onClick = {
                     if (filter == LibraryFilter.MARKED) repo.refreshTransferQueue() else repo.refreshLibrary()
                 },
                 enabled = viewMode == BrowseView.CAMERA && connected && !busy && !queueBusy,
-            ) {
-                if (busy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = NikonYellow,
-                    )
-                } else {
-                    Icon(
-                        Icons.Rounded.Refresh,
-                        contentDescription = "刷新",
-                        tint = if (connected) Paper else PaperDim,
-                    )
-                }
-            }
+                loading = busy,
+                tint = if (connected) Paper else PaperDim,
+            )
         }
 
         // Camera card / local album switch

@@ -3,6 +3,9 @@ package com.achooluv.nikonlink.ui
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +27,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -133,47 +137,74 @@ fun CloudScreen(onTry: (CloudRecipe) -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 6.dp),
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                ThreeColorStrip(width = 48.dp)
-                Spacer(Modifier.height(6.dp))
-                Eyebrow("// CLOUD")
-                Text("云创", color = Paper, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    if (loading) "正在获取滤镜目录…" else "${recipes.size} 个官方滤镜 · 直接套用滤镜，实时预览和下载",
+                    "云创",
+                    color = Paper,
+                    fontSize = 34.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    if (loading) "正在获取滤镜目录…" else "${recipes.size} 个官方滤镜 · 实时预览",
                     color = NikonLinkTheme.colors.dim,
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = { refresh() }, enabled = !loading) {
-                if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = NikonYellow)
-                else Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = Paper)
-            }
+            Spacer(Modifier.width(8.dp))
+            GlassIconButton(
+                icon = Icons.Rounded.Refresh,
+                contentDescription = "刷新",
+                onClick = { refresh() },
+                enabled = !loading,
+                loading = loading,
+                tint = Paper,
+            )
         }
 
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
                 Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 CloudSort.entries.forEach { s ->
                     val active = sort == s
+                    val bg by androidx.compose.animation.animateColorAsState(
+                        targetValue = if (active) NikonYellow else Color(0x24FFFFFF),
+                        animationSpec = androidx.compose.animation.core.tween(180),
+                        label = "sortBg",
+                    )
                     Box(
                         Modifier
-                            .height(30.dp)
-                            .clip(endfieldCut(7.dp))
-                            .background(if (active) NikonYellow else InkCard)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(bg)
+                            .border(
+                                1.dp,
+                                if (active) Color.Transparent else Color.White.copy(alpha = 0.10f),
+                                RoundedCornerShape(16.dp),
+                            )
                             .clickable { sort = s }
-                            .padding(horizontal = 11.dp),
+                            .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(s.label, color = if (active) Color(0xFF161200) else PaperDim, fontSize = 11.sp)
+                        Text(
+                            s.label,
+                            color = if (active) Color.Black else Color.White.copy(alpha = 0.82f),
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
@@ -181,28 +212,29 @@ fun CloudScreen(onTry: (CloudRecipe) -> Unit) {
             Row(
                 Modifier
                     .weight(1f)
-                    .height(30.dp)
-                    .clip(endfieldCut(7.dp))
-                    .background(InkCard)
-                    .padding(horizontal = 8.dp),
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(Color(0x1FFFFFFF))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(17.dp))
+                    .padding(horizontal = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.Search, null, tint = PaperDim, modifier = Modifier.size(13.dp))
-                Spacer(Modifier.size(5.dp))
+                Icon(Icons.Rounded.Search, null, tint = PaperDim, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.size(6.dp))
                 Box(Modifier.weight(1f)) {
-                    if (query.isEmpty()) Text("搜索", color = PaperDim, fontSize = 10.sp)
+                    if (query.isEmpty()) Text("搜索", color = PaperDim, fontSize = 12.sp)
                     BasicTextField(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        textStyle = TextStyle(color = Paper, fontSize = 10.sp),
+                        textStyle = TextStyle(color = Paper, fontSize = 12.sp),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
         }
 
-        error?.let { Text(it, color = Ember, fontSize = 12.sp, modifier = Modifier.padding(20.dp)) }
+        error?.let { Text(it, color = Ember, fontSize = 13.sp, modifier = Modifier.padding(20.dp)) }
 
         if (visible.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -210,27 +242,39 @@ fun CloudScreen(onTry: (CloudRecipe) -> Unit) {
                     when {
                         loading -> ""
                         recipes.isEmpty() -> "点右上角刷新，获取滤镜目录"
-                        sort == CloudSort.FAVORITE && favorites.isEmpty() -> "还没有收藏，点右侧 ♡ 添加"
+                        sort == CloudSort.FAVORITE && favorites.isEmpty() -> "还没有收藏，点封面右上角 ♡ 添加"
                         sort == CloudSort.FAVORITE -> "没有匹配的收藏"
                         else -> "没有匹配的滤镜"
                     },
-                    color = PaperDim, fontSize = 13.sp,
+                    color = PaperDim, fontSize = 14.sp,
                 )
             }
         } else {
-            val state = androidx.compose.foundation.lazy.rememberLazyListState()
+            val state = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
             LaunchedEffect(sort, query) {
                 if (visible.isNotEmpty()) state.scrollToItem(0)
             }
-            LazyColumn(
+            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
                 state = state,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 120.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 140.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                items(visible, key = { it.id }) { recipe ->
+                items(
+                    count = visible.size,
+                    key = { index -> visible[index].id },
+                ) { index ->
+                    val recipe = visible[index]
                     val cover by remember(recipe.id) { derivedStateOf { covers[recipe.id] } }
-                    CloudRow(recipe, cover, favorite = recipe.id in favorites, onClick = { onTry(recipe) }, onFavorite = { toggleFavorite(recipe.id) })
+                    CloudCard(
+                        recipe = recipe,
+                        cover = cover,
+                        favorite = recipe.id in favorites,
+                        onClick = { onTry(recipe) },
+                        onFavorite = { toggleFavorite(recipe.id) },
+                    )
                     LaunchedEffect(recipe.id, cover == null) {
                         if (cover != null) return@LaunchedEffect
                         repeat(3) {
@@ -250,31 +294,27 @@ fun CloudScreen(onTry: (CloudRecipe) -> Unit) {
             }
         }
     }
-
 }
 
 @Composable
-private fun CloudRow(
+private fun CloudCard(
     recipe: CloudRecipe,
     cover: Bitmap?,
     favorite: Boolean,
     onClick: () -> Unit,
     onFavorite: () -> Unit,
 ) {
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
-            .clip(endfieldCut(7.dp))
-            .background(InkCard)
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable(onClick = onClick),
     ) {
         Box(
             Modifier
-                .size(58.dp)
-                .clip(endfieldCut(7.dp))
-                .background(InkRaised),
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF1C1C1E)),
         ) {
             if (cover != null) {
                 Image(
@@ -283,24 +323,48 @@ private fun CloudRow(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+            } else {
+                Icon(
+                    Icons.Rounded.Palette,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.18f),
+                    modifier = Modifier.size(40.dp).align(Alignment.Center),
+                )
+            }
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(7.dp)
+                    .size(30.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(Color(0x99202020))
+                    .clickable(onClick = onFavorite),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = "收藏",
+                    tint = if (favorite) NikonYellow else Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
-        Spacer(Modifier.size(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(recipe.displayName, color = Paper, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(3.dp))
-            Text(
-                "${recipe.author} · ${recipe.date}",
-                color = PaperDim, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        }
-        IconButton(onClick = onFavorite) {
-            Icon(
-                if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                contentDescription = "收藏",
-                tint = if (favorite) NikonYellow else PaperDim,
-            )
-        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            recipe.displayName,
+            color = Paper,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            recipe.author,
+            color = PaperDim,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
-

@@ -53,6 +53,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -173,60 +174,70 @@ fun AppRoot(repo: NikonLinkRepository) {
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 if (!remoteFullScreen) {
-                    Column(Modifier.fillMaxWidth().background(Ink.copy(alpha = 0.96f))) {
-                        HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.14f))
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .height(56.dp)
-                                .padding(horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    // iOS 26 style floating glass tab bar.
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(32.dp),
+                            color = Color(0xE61C1C1E),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                            shadowElevation = 18.dp,
+                            modifier = Modifier.fillMaxWidth().height(64.dp),
                         ) {
-                            tabs.forEach { tab ->
-                                val selected = tab == activeTab
-                                val tint by animateColorAsState(
-                                    targetValue = if (selected) NikonYellow else PaperDim,
-                                    animationSpec = tween(200),
-                                    label = "tabTint",
-                                )
-                                val iconScale by animateFloatAsState(
-                                    targetValue = if (selected) 1.1f else 1f,
-                                    animationSpec = spring(dampingRatio = 0.5f, stiffness = 520f),
-                                    label = "tabScale",
-                                )
-                                Column(
-                                    Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                        ) { tabKey = tab.key },
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                ) {
-                                    Icon(
-                                        tab.icon,
-                                        contentDescription = tab.label,
-                                        tint = tint,
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .graphicsLayer {
-                                                scaleX = iconScale
-                                                scaleY = iconScale
-                                            },
+                            Row(
+                                Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                tabs.forEach { tab ->
+                                    val selected = tab == activeTab
+                                    val tint by animateColorAsState(
+                                        targetValue = if (selected) NikonYellow else Color(0xFF9A9AA0),
+                                        animationSpec = tween(200),
+                                        label = "tabTint",
                                     )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        tab.label,
-                                        color = tint,
-                                        fontSize = 10.sp,
-                                        lineHeight = 12.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
+                                    val iconScale by animateFloatAsState(
+                                        targetValue = if (selected) 1.12f else 1f,
+                                        animationSpec = spring(dampingRatio = 0.5f, stiffness = 520f),
+                                        label = "tabScale",
                                     )
+                                    Column(
+                                        Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(22.dp))
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                            ) { tabKey = tab.key },
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(
+                                            tab.icon,
+                                            contentDescription = tab.label,
+                                            tint = tint,
+                                            modifier = Modifier
+                                                .size(23.dp)
+                                                .graphicsLayer {
+                                                    scaleX = iconScale
+                                                    scaleY = iconScale
+                                                },
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            tab.label,
+                                            color = tint,
+                                            fontSize = 10.sp,
+                                            lineHeight = 12.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
                         }
