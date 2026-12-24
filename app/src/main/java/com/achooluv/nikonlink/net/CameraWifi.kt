@@ -59,6 +59,16 @@ class CameraWifi(private val context: Context) {
         lockLowLatency = false
     }
 
+    /** Link diagnostics for the transfer log: "54 Mbps rssi=-33 2462MHz <SSID>". */
+    @Suppress("DEPRECATION")
+    fun linkSummary(): String? {
+        val wifi = context.getSystemService(WifiManager::class.java) ?: return null
+        return runCatching {
+            val info = wifi.connectionInfo
+            val ssid = info.ssid?.trim('"')?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+            "${info.linkSpeed} Mbps rssi=${info.rssi} ${info.frequency}MHz" + (ssid?.let { " $it" } ?: "")
+        }.getOrNull()
+    }
     /** SSID the phone is currently associated with, or null. */
     fun currentSsid(): String? {
         val wifi = context.getSystemService(WifiManager::class.java) ?: return null

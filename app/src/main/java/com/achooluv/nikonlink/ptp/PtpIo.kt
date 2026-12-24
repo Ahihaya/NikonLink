@@ -79,12 +79,15 @@ class LeInput(private val input: InputStream) {
      * Streams exactly [length] bytes into [out] through a fixed buffer, reporting
      * cumulative progress. Heap usage stays at one buffer regardless of file size.
      * Callers transferring many chunks can pass a reusable [buffer] to avoid
-     * allocating 256 KiB per chunk.
+     * allocating 256 KiB per chunk. [onBlock] is invoked after each buffered
+     * slice (default 256 KiB) with the cumulative byte count of this call, so a
+     * large PTP DATA packet (16/32 MiB chunk) can still report smooth progress.
      */
     fun copyTo(
         out: java.io.OutputStream,
         length: Int,
         buffer: ByteArray = ByteArray(256 * 1024),
+        onBlock: ((Long) -> Unit)? = null,
     ): Long {
         var left = length
         var total = 0L
@@ -94,6 +97,7 @@ class LeInput(private val input: InputStream) {
             out.write(buffer, 0, n)
             left -= n
             total += n
+            if (onBlock != null) onBlock(total)
         }
         return total
     }

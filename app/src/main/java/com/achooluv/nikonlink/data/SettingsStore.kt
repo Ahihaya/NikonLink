@@ -361,7 +361,12 @@ companion object {
         private const val KEY_DONE = "done"
         private const val KEY_MODE = "connect_mode"
 
-        const val DEFAULT_CHUNK = 4 * 1024 * 1024
+        /**
+         * 16 MiB by default: device measurements on Z 6II Wi-Fi showed larger
+         * GetPartialObject chunks amortise the camera's per-request overhead
+         * (4 MiB ~0.96 MiB/s vs 16 MiB ~1.53 MiB/s). Speed test still tunes it.
+         */
+        const val DEFAULT_CHUNK = 16 * 1024 * 1024
         private const val IMPORTS_WRITE_BATCH = 20
 
         val CHUNK_CHOICES = listOf(
@@ -370,6 +375,7 @@ companion object {
             4 * 1024 * 1024,
             8 * 1024 * 1024,
             16 * 1024 * 1024,
+            32 * 1024 * 1024,
         )
 
         fun chunkLabel(bytes: Int): String = "${bytes / (1024 * 1024)} MiB"

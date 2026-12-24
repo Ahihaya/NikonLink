@@ -123,6 +123,8 @@ class BluetoothCameraManager private constructor(private val app: Context) {
     private val SCAN_REST_MS = 2_000L
 
     @Volatile private var wifiHold = false
+    /** After a Classic Bluetooth handover, try BLE reconnect before a scan window. */
+    @Volatile private var preferBleReconnect = false
     @Volatile private var rxLastAt = 0L
     @Volatile private var rxLastBytes = 0
 
@@ -567,6 +569,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
     }
 
     private fun stopAutoReceive() {
+        preferBleReconnect = false
         autoJob?.cancel()
         autoJob = null
         runCatching { idleServer?.close() }
@@ -758,6 +761,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 if (transferRequested) {
                     if (!sessionMutex.isLocked && !_state.value.busy && _state.value.autoReceive) {
                         sessionMutex.withLock { viaBleAuto(null, 0x02) }
+                        preferBleReconnect = true
                     }
                     delay(400)
                     continue
@@ -768,13 +772,23 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 continue
             }
 
-            // 2) Not connected: one short low-power scan window.
+            // 2) Not connected: if a SPP handover just finished, the camera brings
+            // BLE back up within a couple of seconds. Reconnect directly instead of
+            // spending a 5 s low-power scan window first (cuts the gap to next photo).
+            if (preferBleReconnect) {
+                preferBleReconnect = false
+                val ok = runCatching { ble.ensureBleSession(8_000L) }.getOrDefault(false)
+                if (ok) continue
+            }
+
+            // 3) One short low-power scan window.
             val hit = scanAdvertWindow(ad, id8)
             if (hit != null) {
                 val flags = hit.second
                 if (flags and 0x02 != 0) {
                     // Camera advertises pending photos (awake or deep sleep with Send while off).
                     sessionMutex.withLock { viaBleAuto(hit.first, flags) }
+                    preferBleReconnect = true
                     delay(400)
                 } else {
                     // Camera is awake with nothing pending: open a persistent BLE standby link.
@@ -957,6 +971,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                     ble.closeSessionForHandover()
                 }
                 _state.update { it.copy(phase = BtLinkPhase.SppReady, sppConnected = true, busy = false) }
+                Diagnostics.log("蓝牙传输开始${wifiCoexistenceNote()}")
                 runAutoTransferSession(client)
             } finally {
                 runCatching { client.close() }
@@ -1020,6 +1035,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 }
                 // sizeClass configured in Settings → 传输 (3 = 2MP, 1 = VGA).
                 clearRxProgress()
+                val imageStart = System.currentTimeMillis()
                 val img = client.getLssImage(handle, sizeClass, timeoutMs = 45_000L)
                 if (img.code != Ptp.RESP_OK) throw IOException("0x9522 返回 0x%04x".format(img.code))
                 if (img.payload.isEmpty()) throw IOException("0x9522 返回空数据")
@@ -1030,6 +1046,12 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 val base = fn?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "IMG_$handle"
                 val name = "${base}_2MP.jpg"
                 val uri = saveJpeg(jpeg, name)
+                val imageMs = (System.currentTimeMillis() - imageStart).coerceAtLeast(1)
+                Diagnostics.log(
+                    "蓝牙接收完成 %s：%d KB 用时 %d ms → %.0f KB/s".format(
+                        name, jpeg.size / 1024, imageMs, jpeg.size / 1024.0 * 1000.0 / imageMs,
+                    ),
+                )
                 got++
                 _state.update { st ->
                     st.copy(
@@ -1193,6 +1215,16 @@ class BluetoothCameraManager private constructor(private val app: Context) {
         }
     }
 
+    /** Warns when the phone is also on Wi-Fi: 2.4GHz Wi-Fi shares the radio with Bluetooth. */
+    @Suppress("DEPRECATION")
+    private fun wifiCoexistenceNote(): String = runCatching {
+        val wm = app.getSystemService(android.net.wifi.WifiManager::class.java) ?: return ""
+        val info = wm.connectionInfo
+        val ssid = info.ssid?.trim('"')
+        if (info.networkId != -1 && !ssid.isNullOrBlank() && ssid != "<unknown ssid>") {
+            "（注意：手机同时连着 Wi-Fi「$ssid」，2.4GHz 会与蓝牙抢射频）"
+        } else ""
+    }.getOrDefault("")
     private fun closeSpp() {
         val client = spp
         spp = null

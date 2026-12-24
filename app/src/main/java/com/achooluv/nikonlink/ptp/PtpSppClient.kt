@@ -134,7 +134,7 @@ class PtpSppClient(
         socket = sock
         val ins = sock.inputStream
         val outs = sock.outputStream
-        input = java.io.BufferedInputStream(ins, 128 * 1024)
+        input = java.io.BufferedInputStream(ins, 256 * 1024)
         output = outs
         Diagnostics.log("SPP 开始 LSS 认证（${sock.remoteDevice.address}）")
         try {
@@ -144,7 +144,12 @@ class PtpSppClient(
             throw e
         }
         connected = true
-        reader = Thread({ readLoop() }, "NikonSppReader").apply {
+        reader = Thread({
+            // Keep the RFCOMM reader scheduled ahead of UI redraws / progress updates
+            // so the 256 KB socket window is drained as fast as the camera sends.
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) }
+            readLoop()
+        }, "NikonSppReader").apply {
             isDaemon = true
             start()
         }

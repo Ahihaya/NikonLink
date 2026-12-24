@@ -2232,6 +2232,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
                     // Multi-MB transfers are latency-insensitive but bandwidth-hungry:
                     // ask Wi-Fi for low-latency mode while bytes are moving.
                     if (_state.value is ConnState.Connected) wifi.acquireLock(lowLatency = true)
+                    Diagnostics.log("传输开始：Wi-Fi 链路 ${wifi.linkSummary() ?: "未知"}")
                     while (true) {
                         // Process the queue in order, batching adjacent entries that share
                         // the same quality so toggling quality never re-labels a transfer
@@ -2457,7 +2458,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
             return
         }
         scope.launch {
-            val sizes = listOf(1, 2, 4, 8, 16).map { it * 1024 * 1024 }
+            val sizes = listOf(2, 4, 8, 16, 32).map { it * 1024 * 1024 }
             _speedTest.value = SpeedTestState(running = true, totalSteps = sizes.size, message = "正在查找卡上的大文件…")
             downloadMutex.withLock {
                 wifi.acquireLock(lowLatency = true)
@@ -2473,7 +2474,8 @@ class NikonLinkRepository private constructor(private val app: Application) {
                         return@withLock
                     }
                     val total = minOf(file.size, 32L * 1024 * 1024)
-                    Diagnostics.log("测速开始：${file.name} 前 ${total / (1024 * 1024)} MiB，分块 1/2/4/8/16 MiB")
+                    Diagnostics.log("测速开始：${file.name} 前 ${total / (1024 * 1024)} MiB，分块 2/4/8/16/32 MiB")
+                    Diagnostics.log("测速 Wi-Fi 链路：${wifi.linkSummary() ?: "未知"}")
                     val results = ArrayList<SpeedTestChunk>()
                     val sinkBuf = ByteArray(1024 * 1024)
                     val discard = object : java.io.OutputStream() {
@@ -2547,6 +2549,9 @@ class NikonLinkRepository private constructor(private val app: Application) {
                     _speedTest.value = SpeedTestState(message = "测速失败：${humanError(e)}", done = true)
                 } finally {
                     liveViewPaused = wasPaused
+                    // Speed test raised the Wi-Fi lock to low-latency; drop back to the
+                    // normal idle lock unless remote view is still streaming.
+                    if (_state.value is ConnState.Connected) wifi.acquireLock(lowLatency = remoteActive())
                 }
             }
         }

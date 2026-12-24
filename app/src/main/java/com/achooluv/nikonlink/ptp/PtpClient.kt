@@ -177,7 +177,8 @@ class PtpIpClient(private val friendlyName: String) : Closeable {
         tcpNoDelay = true
         keepAlive = true
         soTimeout = 45_000
-        runCatching { receiveBufferSize = 4 shl 20 }
+        // A large window lets the camera keep streaming without waiting for the phone to drain the socket.
+        runCatching { receiveBufferSize = 8 shl 20 }
         runCatching { sendBufferSize = 1 shl 20 }
     }
 

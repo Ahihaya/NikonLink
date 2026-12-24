@@ -833,7 +833,7 @@ private fun SpeedTestCard(repo: NikonLinkRepository) {
         Caption("传输测速")
         Spacer(Modifier.height(6.dp))
         Text(
-            "依次用 1 / 2 / 4 / 8 / 16 MiB 分块各读取卡上一张大文件的前 32 MiB（只测速、不保存），找出当前相机与 Wi-Fi 下最快的分块大小。",
+            "依次用 2 / 4 / 8 / 16 / 32 MiB 分块各读取卡上一张大文件的前 32 MiB（只测速、不保存），找出当前相机与 Wi-Fi 下最快的分块大小。",
             color = PaperDim,
             fontSize = 12.sp,
             lineHeight = 18.sp,
