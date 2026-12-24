@@ -154,7 +154,40 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
     // picks up fresh values after each optimistic write / read-back.
     val activeControl = editing?.let { picked -> controls.firstOrNull { it.key == picked.key } ?: picked }
 
-    BackHandler(enabled = onExit != null) { onExit?.invoke() }
+    // Rhythm-game style exit: first tap explains, second tap within 1.8 s exits.
+    var exitHintVisible by remember { mutableStateOf(false) }
+    var exitHintNonce by remember { mutableIntStateOf(0) }
+    var lastExitTapMs by remember { mutableLongStateOf(0L) }
+    val handleExitTap: () -> Unit = {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastExitTapMs in 0..1800L) {
+            lastExitTapMs = 0L
+            exitHintVisible = false
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onExit?.invoke()
+        } else {
+            lastExitTapMs = now
+            exitHintVisible = true
+            exitHintNonce += 1
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    LaunchedEffect(exitHintNonce) {
+        if (exitHintVisible) {
+            delay(1800)
+            exitHintVisible = false
+            lastExitTapMs = 0L
+        }
+    }
+
+    val cutoutInsets = WindowInsets.displayCutout
+    val cutoutLeft = with(androidx.compose.ui.platform.LocalDensity.current) {
+        cutoutInsets.getLeft(this, androidx.compose.ui.platform.LocalLayoutDirection.current).toDp()
+    }
+    val cutoutRight = with(androidx.compose.ui.platform.LocalDensity.current) {
+        cutoutInsets.getRight(this, androidx.compose.ui.platform.LocalLayoutDirection.current).toDp()
+    }
+    BackHandler(enabled = onExit != null) { handleExitTap() }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -216,39 +249,6 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
         else -> note
     }
 
-    // Rhythm-game style exit: first tap explains, second tap within 1.8 s exits.
-    var exitHintVisible by remember { mutableStateOf(false) }
-    var exitHintNonce by remember { mutableIntStateOf(0) }
-    var lastExitTapMs by remember { mutableLongStateOf(0L) }
-    val handleExitTap: () -> Unit = {
-        val now = android.os.SystemClock.uptimeMillis()
-        if (now - lastExitTapMs in 0..1800L) {
-            lastExitTapMs = 0L
-            exitHintVisible = false
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            onExit?.invoke()
-        } else {
-            lastExitTapMs = now
-            exitHintVisible = true
-            exitHintNonce += 1
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-    }
-    LaunchedEffect(exitHintNonce) {
-        if (exitHintVisible) {
-            delay(1800)
-            exitHintVisible = false
-            lastExitTapMs = 0L
-        }
-    }
-
-    val cutoutInsets = WindowInsets.displayCutout
-    val cutoutLeft = with(androidx.compose.ui.platform.LocalDensity.current) {
-        cutoutInsets.getLeft(this, androidx.compose.ui.platform.LocalLayoutDirection.current).toDp()
-    }
-    val cutoutRight = with(androidx.compose.ui.platform.LocalDensity.current) {
-        cutoutInsets.getRight(this, androidx.compose.ui.platform.LocalLayoutDirection.current).toDp()
-    }
     Row(Modifier.fillMaxSize().background(Color.Black)) {
         // ---------------- Left rail: back (top) + vertical parameter chips ----------------
         Column(
@@ -256,7 +256,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                 .fillMaxHeight()
                 .background(Color(0xFF0C0C0E))
                 .padding(start = cutoutLeft)
-                .width(84.dp)
+                .width(92.dp)
                 .padding(vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -312,7 +312,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                     )
                     Column(
                         Modifier
-                            .width(72.dp)
+                            .width(80.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(chipBg)
                             .border(
@@ -338,16 +338,16 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                         Text(
                             control.label,
                             color = labelFg,
-                            fontSize = 9.sp,
-                            lineHeight = 11.sp,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
                             maxLines = 1,
                         )
                         Spacer(Modifier.height(1.dp))
                         Text(
                             repo.controlLabel(control),
                             color = if (!writable && !active) Color.White.copy(alpha = 0.42f) else chipFg,
-                            fontSize = 12.sp,
-                            lineHeight = 14.sp,
+                            fontSize = 13.sp,
+                            lineHeight = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false,
@@ -462,7 +462,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                 .fillMaxHeight()
                 .background(Color(0xFF0C0C0E))
                 .padding(end = cutoutRight)
-                .width(88.dp)
+                .width(100.dp)
                 .padding(vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
@@ -470,7 +470,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
             // Self-timer
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(50.dp)
                     .clip(CircleShape)
                     .background(if (selfTimer > 0) Color(0x40FFFFFF) else Color(0x22FFFFFF))
                     .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
@@ -501,9 +501,9 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
             // Shutter (iOS camera style: white ring + solid core)
             Box(
                 Modifier
-                    .size(62.dp)
+                    .size(72.dp)
                     .clip(CircleShape)
-                    .border(3.5.dp, if (busy) Color.White.copy(alpha = 0.4f) else Color.White, CircleShape)
+                    .border(4.dp, if (busy) Color.White.copy(alpha = 0.4f) else Color.White, CircleShape)
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             awaitFirstDown().also { it.consume() }
@@ -544,7 +544,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
             ) {
                 Box(
                     Modifier
-                        .size(46.dp)
+                        .size(52.dp)
                         .graphicsLayer {
                             scaleX = afScale
                             scaleY = afScale
@@ -577,7 +577,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                 }
                 Box(
                     Modifier
-                        .size(46.dp)
+                        .size(52.dp)
                         .clip(CircleShape)
                         .background(Color(0x22FFFFFF))
                         .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)

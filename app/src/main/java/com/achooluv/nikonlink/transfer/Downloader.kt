@@ -103,6 +103,10 @@ class Downloader(
         quality: TransferQuality = TransferQuality.ORIGINAL,
         onProgress: (Progress) -> Unit,
     ): Result = withContext(Dispatchers.IO) {
+        // Keep the socket reader scheduled promptly while the UI recomposes progress.
+        val prevPriority = runCatching { android.os.Process.getThreadPriority(android.os.Process.myTid()) }.getOrDefault(0)
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) }
+        try {
         cleanupStaleParts()
         val queue = files.filter { !settings.isImported(it.handle, it.size, quality) }
         if (queue.isEmpty()) {
@@ -366,6 +370,9 @@ class Downloader(
             ),
         )
         Result(failedFiles, lastUri)
+        } finally {
+            runCatching { android.os.Process.setThreadPriority(prevPriority) }
+        }
     }
 
     private fun describe(e: Exception): String = when (e) {

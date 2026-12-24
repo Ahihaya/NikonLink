@@ -571,37 +571,41 @@ fun CameraPhotoViewer(
                     }
                 }
             }
-            // Bottom glass action bar: download to phone + jump into Nikon Imaging Cloud filters.
+            // Bottom action bar: download to phone + jump into Nikon Imaging Cloud filters.
             AnimatedVisibility(
                 visible = chrome && current != null,
                 enter = fadeIn() + slideInVertically { it },
                 exit = fadeOut() + slideOutVertically { it },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 18.dp),
+                modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 val entry = current
                 if (entry != null) {
                     Row(
                         Modifier
-                            .clip(RoundedCornerShape(26.dp))
-                            .background(Color(0xE61C1C1E))
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(26.dp))
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(listOf(Color(0x00000000), Color(0xCC000000), Color(0xF2000000))),
+                            )
+                            .navigationBarsPadding()
+                            .padding(start = 16.dp, end = 16.dp, top = 30.dp, bottom = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val canDownload = !entry.imported && !entry.downloading
                         Row(
                             Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable(enabled = canDownload) { onDownload(entry) }
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(if (canDownload) Color(0x38FFFFFF) else Color(0x14FFFFFF))
+                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
+                                .clickable(enabled = canDownload) { onDownload(entry) },
+                            horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             when {
                                 entry.downloading -> CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(17.dp),
                                     strokeWidth = 2.dp,
                                     color = NikonYellow,
                                 )
@@ -630,30 +634,37 @@ fun CameraPhotoViewer(
                                     entry.downloading -> NikonYellow
                                     else -> Color.White
                                 },
-                                fontSize = 14.sp,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
                         }
-                        Box(Modifier.width(1.dp).height(22.dp).background(Color.White.copy(alpha = 0.14f)))
                         Row(
                             Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable { onOpenFilter(entry) }
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(if (entry.imported) NikonYellow else Color(0x14FFFFFF))
+                                .border(
+                                    1.dp,
+                                    if (entry.imported) Color.Transparent else Color.White.copy(alpha = 0.12f),
+                                    RoundedCornerShape(24.dp),
+                                )
+                                .clickable { onOpenFilter(entry) },
+                            horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
                                 Icons.Rounded.Palette,
                                 contentDescription = null,
-                                tint = if (entry.imported) NikonYellow else Color.White.copy(alpha = 0.45f),
+                                tint = if (entry.imported) Color.Black else Color.White.copy(alpha = 0.5f),
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 "云创",
-                                color = if (entry.imported) NikonYellow else Color.White.copy(alpha = 0.45f),
-                                fontSize = 14.sp,
+                                color = if (entry.imported) Color.Black else Color.White.copy(alpha = 0.55f),
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )

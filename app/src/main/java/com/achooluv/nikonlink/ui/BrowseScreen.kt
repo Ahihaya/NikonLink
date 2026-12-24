@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
@@ -229,7 +231,7 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
     val queueItems = remember(queue) { buildItems(queue) }
     val importedKeys = remember(items, importsRev, transferQuality) {
         items
-            .filter { item -> item.files.all { repo.isImported(it) } }
+            .filter { item -> item.files.any { repo.isImported(it) } }
             .map { it.key }
             .toSet()
     }
@@ -481,14 +483,20 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                                         // A RAW-only shot downloaded as a compressed JPG has no
                                         // JPEG sibling on the card, so fall back to its own
                                         // local share copy (DSC_0001.NEF → DSC_0001.JPG).
-                                        val target = item.files.firstOrNull { it.kind == FileKind.JPEG }
-                                            ?: item.primary
                                         scope.launch {
-                                            val uri = repo.imageUriFor(target)
+                                            val target = item.files.firstOrNull { it.kind == FileKind.JPEG }
+                                                ?: item.primary
+                                            var uri = repo.imageUriFor(target)
+                                            if (uri == null) {
+                                                // RAW-only (or NEF downloaded without a JPG sibling):
+                                                // extract the camera-embedded JPEG preview from the NEF.
+                                                uri = item.files.firstOrNull { it.kind == FileKind.RAW }
+                                                    ?.let { repo.filterImageUriFor(it) }
+                                            }
                                             if (uri == null) {
                                                 android.widget.Toast.makeText(
                                                     context,
-                                                    "这条没有本地 JPG，无法套用滤镜",
+                                                    "请先下载照片到本机",
                                                     android.widget.Toast.LENGTH_SHORT,
                                                 ).show()
                                             } else onFilterImage(uri)
@@ -514,6 +522,8 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                         }
                     }
                 }
+            }
+
             }
 
             Column(
@@ -593,7 +603,6 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                     },
                 )
             }
-            }
         }
 
         cameraViewerIndex?.let { idx ->
@@ -617,9 +626,13 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                     android.widget.Toast.makeText(context, "已加入下载队列", android.widget.Toast.LENGTH_SHORT).show()
                 },
                 onOpenFilter = { entry ->
-                    val target = entry.files.firstOrNull { it.kind == FileKind.JPEG } ?: entry.files.first()
                     scope.launch {
-                        val uri = repo.imageUriFor(target)
+                        val target = entry.files.firstOrNull { it.kind == FileKind.JPEG } ?: entry.files.first()
+                        var uri = repo.imageUriFor(target)
+                        if (uri == null) {
+                            // RAW-only / NEF without JPG sibling: use the embedded preview.
+                            uri = entry.files.firstOrNull { it.kind == FileKind.RAW }?.let { repo.filterImageUriFor(it) }
+                        }
                         if (uri == null) {
                             android.widget.Toast.makeText(context, "请先下载照片到本机", android.widget.Toast.LENGTH_SHORT).show()
                         } else {
@@ -817,102 +830,95 @@ private fun SelectionBar(
     enabled: Boolean = true,
 ) {
     Surface(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(24.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(26.dp),
         color = Color(0xF21C1C1E),
         border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-        shadowElevation = 14.dp,
+        shadowElevation = 12.dp,
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("已选 $count 项", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(2.dp))
-                    Text("共 ${formatBytes(bytes)}", color = PaperDim, fontSize = 12.sp)
-                }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("$count 项", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(
-                    "清空",
+                    "共 ${formatBytes(bytes)}",
                     color = PaperDim,
-                    fontSize = 13.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = enabled, onClick = onClear)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.width(6.dp))
-                Row(
-                    Modifier
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(19.dp))
-                        .background(if (enabled) NikonYellow else NikonYellow.copy(alpha = 0.4f))
-                        .clickable(enabled = enabled, onClick = onDownload)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("下载", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
             }
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                QualityPill(
-                    label = "原图",
-                    selected = quality == TransferQuality.ORIGINAL,
-                    onClick = { onQuality(TransferQuality.ORIGINAL) },
-                )
-                Spacer(Modifier.width(6.dp))
-                QualityPill(
-                    label = "压缩 JPG",
-                    selected = quality == TransferQuality.COMPRESSED,
-                    onClick = { onQuality(TransferQuality.COMPRESSED) },
-                )
-                if (quality == TransferQuality.COMPRESSED) {
-                    Spacer(Modifier.width(6.dp))
-                    Text("约 2MP", color = PaperDim, fontSize = 11.sp, maxLines = 1)
-                }
-                Spacer(Modifier.weight(1f))
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = enabled, onClick = onDelete)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.Delete, contentDescription = null, tint = Ember, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text("删除", color = Ember, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
+            Row(
+                Modifier
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(Color(0x24FFFFFF))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(15.dp))
+                    .padding(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CompactQuality("原图", selected = quality == TransferQuality.ORIGINAL) { onQuality(TransferQuality.ORIGINAL) }
+                CompactQuality("2MP", selected = quality == TransferQuality.COMPRESSED) { onQuality(TransferQuality.COMPRESSED) }
+            }
+            Spacer(Modifier.width(2.dp))
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .clickable(enabled = enabled, onClick = onClear),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "清空选择", tint = PaperDim, modifier = Modifier.size(15.dp))
+            }
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .clickable(enabled = enabled, onClick = onDelete),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Delete, contentDescription = "删除", tint = Ember, modifier = Modifier.size(17.dp))
+            }
+            Spacer(Modifier.width(4.dp))
+            Row(
+                Modifier
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (enabled) NikonYellow else NikonYellow.copy(alpha = 0.4f))
+                    .clickable(enabled = enabled, onClick = onDownload)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.Black, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("下载", color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
         }
     }
 }
+
 @Composable
-private fun QualityPill(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun CompactQuality(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .height(28.dp)
-            .clip(endfieldCut(7.dp))
-            .background(if (selected) NikonYellow else Ink)
-            .border(
-                width = 1.dp,
-                color = if (selected) NikonYellow else NikonLinkTheme.colors.line,
-                shape = endfieldCut(7.dp),
-            )
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) NikonYellow else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = if (selected) Color(0xFF161200) else PaperDim,
+            color = if (selected) Color.Black else Color.White.copy(alpha = 0.8f),
             fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
         )
     }
 }
-
 @Composable
 private fun DeleteStatusHost(repo: NikonLinkRepository) {
     val state by repo.deleteState.collectAsStateWithLifecycle()

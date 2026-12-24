@@ -2146,6 +2146,42 @@ class NikonLinkRepository private constructor(private val app: Application) {
         return withContext(Dispatchers.IO) { findImageUri(name) }
     }
 
+    /**
+     * Local image usable for cloud filters / in-app preview. RAW files prefer the
+     * compressed share JPG; when only the original NEF was downloaded, the camera's
+     * embedded JPEG preview is extracted to cache and returned as a file URI.
+     */
+    suspend fun filterImageUriFor(file: CameraFile): android.net.Uri? {
+        if (file.kind != FileKind.RAW) return imageUriFor(file)
+        val share = withContext(Dispatchers.IO) { findImageUri(shareJpegName(file.name, isRaw = true)) }
+        if (share != null) return share
+        return withContext(Dispatchers.IO) {
+            val outDir = java.io.File(app.cacheDir, "nef_preview").apply { mkdirs() }
+            val out = java.io.File(outDir, file.name.substringBeforeLast('.', file.name) + "_preview.jpg")
+            if (out.exists() && out.length() > 4096) return@withContext android.net.Uri.fromFile(out)
+            val uri = findImageUri(file.name) ?: return@withContext null
+            val tmp = java.io.File(app.cacheDir, "nef_src_" + file.name)
+            try {
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
+                } ?: return@withContext null
+                val preview = com.achooluv.nikonlink.util.NefPreview.extract(tmp, out)
+                if (preview != null) {
+                    Diagnostics.log("已从 NEF 提取内嵌预览：${file.name}（${preview.length()} B）")
+                    android.net.Uri.fromFile(preview)
+                } else {
+                    Diagnostics.log("NEF 中未找到可用的内嵌 JPEG 预览：${file.name}")
+                    null
+                }
+            } catch (e: Exception) {
+                Diagnostics.log("NEF 预览提取失败 ${file.name}：${e.message}")
+                null
+            } finally {
+                runCatching { if (tmp.exists()) tmp.delete() }
+            }
+        }
+    }
+
     private fun findImageUri(name: String): android.net.Uri? =
         findMediaUri(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, name)
 

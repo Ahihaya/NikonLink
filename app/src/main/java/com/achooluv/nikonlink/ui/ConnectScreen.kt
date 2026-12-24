@@ -3,7 +3,9 @@ package com.achooluv.nikonlink.ui
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
@@ -62,6 +64,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -180,9 +183,23 @@ fun ConnectScreen(
         }
     }
 
+    // Observe the system Bluetooth adapter so the status card never says "待命中" while BT is off.
+    val btAdapter = remember { context.getSystemService(BluetoothManager::class.java)?.adapter }
+    var btEnabled by remember { mutableStateOf(runCatching { btAdapter?.isEnabled == true }.getOrDefault(false)) }
+    DisposableEffect(btAdapter) {
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, intent: Intent?) {
+                btEnabled = runCatching { btAdapter?.isEnabled == true }.getOrDefault(false)
+            }
+        }
+        runCatching { ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED) }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
     LaunchedEffect(linkMode, bleState.saved) {
-        if (linkMode == LinkMode.BT && bleState.saved && !btState.autoReceive) {
-            bt.setAutoReceive(true)
+        if (linkMode == LinkMode.BT && bleState.saved) {
+            // Respect a user-paused preference: only start the receiver if it is not paused.
+            bt.ensureAutoReceiveStarted()
         }
         if (linkMode != LinkMode.BT) showPairing = false
     }
@@ -223,6 +240,7 @@ fun ConnectScreen(
                     LinkMode.BT -> BluetoothSection(
                         bleState = bleState,
                         btState = btState,
+                        btEnabled = btEnabled,
                         showPairing = showPairing,
                         onTogglePairing = {
                             if (showPairing || bleState.phase == BlePhase.Scanning) {
@@ -231,13 +249,24 @@ fun ConnectScreen(
                             } else {
                                 showPairing = true
                                 val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
-                                if (adapter != null && !adapter.isEnabled) {
+                                if (adapter != null && !runCatching { adapter.isEnabled }.getOrDefault(true)) {
                                     runCatching { enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
                                 } else withPermissions(ConnectPending.Scan)
                             }
                         },
                         onPair = { camera -> withPermissions(ConnectPending.Pair(camera)) },
                         onRetry = { ble.reconnectNow() },
+                        onEnableBluetooth = {
+                            runCatching { enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
+                        },
+                        onDisconnect = {
+                            bt.setAutoReceive(false)
+                            ble.disconnect()
+                        },
+                        onResumeReceive = {
+                            bt.setAutoReceive(true)
+                            ble.reconnectNow()
+                        },
                     )
                     LinkMode.AP, LinkMode.STA -> WifiSection(
                         repo = repo,
@@ -366,39 +395,49 @@ private fun SegmentedLinkMode(selected: LinkMode, onChange: (LinkMode) -> Unit) 
 private fun BluetoothSection(
     bleState: com.achooluv.nikonlink.geo.GeoBleState,
     btState: com.achooluv.nikonlink.geo.BtCameraState,
+    btEnabled: Boolean,
     showPairing: Boolean,
     onTogglePairing: () -> Unit,
     onPair: (BleCamera) -> Unit,
     onRetry: () -> Unit,
+    onEnableBluetooth: () -> Unit,
+    onDisconnect: () -> Unit,
+    onResumeReceive: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
         val scanning = bleState.phase == BlePhase.Scanning
         val pairing = bleState.phase == BlePhase.Pairing || bleState.phase == BlePhase.Bonding
-        val receiving = btState.sppConnected || (btState.busy && bleState.saved)
+        val receiving = btEnabled && (btState.sppConnected || (btState.busy && bleState.saved && btState.autoReceive))
+        val paused = bleState.saved && !btState.autoReceive
         val title = when {
+            !btEnabled -> "蓝牙已关闭"
             !bleState.saved && scanning -> "正在扫描"
             !bleState.saved && pairing -> "正在配对"
             !bleState.saved -> "未配对"
             receiving -> "正在接收"
             pairing -> "正在配对"
+            paused -> "已断开"
             else -> "待命中"
         }
         val subtitle = when {
+            !btEnabled -> "开启蓝牙后自动恢复待命"
             !bleState.saved && scanning -> "正在查找附近的相机"
             !bleState.saved && pairing -> "等待确认配对码"
             !bleState.saved -> "尚未连接相机"
             receiving -> btState.message.ifBlank { "正在接收照片" }
             pairing -> "等待确认配对码"
+            paused -> "自动接收已关闭"
             else -> bleState.savedName ?: "相机"
         }
         val icon: ImageVector = when {
             receiving -> Icons.Rounded.BluetoothSearching
-            bleState.saved && !pairing -> Icons.Rounded.CheckCircle
+            btEnabled && bleState.saved && !pairing && !paused -> Icons.Rounded.CheckCircle
             else -> Icons.Rounded.Bluetooth
         }
         val tint = when {
+            !btEnabled -> PaperDim
             receiving -> NikonYellow
-            bleState.saved && !pairing -> Mint
+            bleState.saved && !pairing && !paused -> Mint
             pairing || scanning -> NikonYellow
             else -> PaperDim
         }
@@ -413,7 +452,7 @@ private fun BluetoothSection(
                 tint = tint,
                 title = pair.first,
                 subtitle = pair.second,
-                busy = scanning || pairing || receiving,
+                busy = btEnabled && (scanning || pairing || receiving),
             )
         }
         AnimatedVisibility(visible = receiving) {
@@ -427,36 +466,48 @@ private fun BluetoothSection(
             }
         }
 
-        if (bleState.pairingCode != null) {
+        if (btEnabled && bleState.pairingCode != null) {
             Spacer(Modifier.height(14.dp))
             PairingCodeCard(bleState.pairingCode)
         }
 
         Spacer(Modifier.height(14.dp))
-        if (!bleState.saved) {
-            IosPrimaryButton(
-                text = if (scanning) "停止扫描" else if (pairing) "配对中…" else "扫描并配对相机",
-                enabled = !bleState.busy || scanning,
-                onClick = onTogglePairing,
-            )
-        } else {
-            if (btState.savedImages.isNotEmpty() && !receiving) {
-                Spacer(Modifier.height(14.dp))
-                RecentBtPhotos(btState.savedImages)
+        when {
+            !btEnabled -> {
+                IosPrimaryButton(text = "开启蓝牙", enabled = true, onClick = onEnableBluetooth)
             }
-            if (bleState.phase == BlePhase.Error || !btState.autoReceive) {
-                Spacer(Modifier.height(12.dp))
-                IosPrimaryButton(text = "重新连接蓝牙", enabled = true, onClick = onRetry)
+            !bleState.saved -> {
+                IosPrimaryButton(
+                    text = if (scanning) "停止扫描" else if (pairing) "配对中…" else "扫描并配对相机",
+                    enabled = !bleState.busy || scanning,
+                    onClick = onTogglePairing,
+                )
             }
-            Spacer(Modifier.height(12.dp))
-            IosSecondaryButton(
-                text = if (showPairing || scanning) "收起配对" else "重新配对相机",
-                enabled = !pairing || showPairing || scanning,
-                onClick = onTogglePairing,
-            )
+            else -> {
+                if (btState.savedImages.isNotEmpty() && !receiving && !paused) {
+                    Spacer(Modifier.height(14.dp))
+                    RecentBtPhotos(btState.savedImages)
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (paused) {
+                    IosPrimaryButton(text = "开启蓝牙自动接收", enabled = true, onClick = onResumeReceive)
+                } else {
+                    IosSecondaryButton(text = "断开蓝牙", enabled = true, onClick = onDisconnect)
+                }
+                if (bleState.phase == BlePhase.Error) {
+                    Spacer(Modifier.height(10.dp))
+                    IosSecondaryButton(text = "重新连接蓝牙", enabled = true, onClick = onRetry)
+                }
+                Spacer(Modifier.height(10.dp))
+                IosSecondaryButton(
+                    text = if (showPairing || scanning) "收起配对" else "重新配对相机",
+                    enabled = !pairing || showPairing || scanning,
+                    onClick = onTogglePairing,
+                )
+            }
         }
 
-        if (showPairing || scanning || (pairing && !bleState.saved)) {
+        if (btEnabled && (showPairing || scanning || (pairing && !bleState.saved))) {
             Spacer(Modifier.height(12.dp))
             if (bleState.devices.isNotEmpty()) {
                 NikonCard(contentPadding = 6) {
@@ -502,7 +553,6 @@ private fun BluetoothSection(
         }
     }
 }
-
 @Composable
 private fun RecentBtPhotos(images: List<com.achooluv.nikonlink.geo.BtSavedImage>) {
     val context = LocalContext.current

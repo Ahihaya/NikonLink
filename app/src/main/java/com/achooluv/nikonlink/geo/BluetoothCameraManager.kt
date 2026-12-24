@@ -113,6 +113,10 @@ class BluetoothCameraManager private constructor(private val app: Context) {
     @Volatile private var idleServer: BluetoothServerSocket? = null
     @Volatile private var autoScanCallback: ScanCallback? = null
     /** True while Wi-Fi is connected/transferring: BLE scanning would steal 2.4 GHz throughput. */
+    /** Listen window per cycle; between windows the scanner is stopped to save battery. */
+    private val SCAN_WINDOW_MS = 8_000L
+    private val SCAN_REST_MS = 8_000L
+
     @Volatile private var wifiHold = false
 
     fun setWifiHold(hold: Boolean) {
@@ -499,6 +503,15 @@ class BluetoothCameraManager private constructor(private val app: Context) {
         }
     }
 
+    /** Starts the background receiver only when the user has not paused it. */
+    fun ensureAutoReceiveStarted() {
+        if (prefs.getBoolean(KEY_AUTO_RECEIVE, true) && autoJob?.isActive != true) {
+            _state.update { it.copy(autoReceive = true) }
+            BluetoothLinkService.start(app)
+            startAutoReceive()
+        }
+    }
+
     private fun startAutoReceive() {
         if (autoJob?.isActive == true) return
         autoJob = scope.launch {
@@ -679,18 +692,21 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 continue
             }
             try {
+                // Duty-cycled listening: scan in short windows and rest in between so the
+                // BLE radio is not running non-stop (battery), while still catching the
+                // camera's periodic "marked photos" advertisement.
                 var res: Pair<BluetoothDevice, Int>? = null
-                val deadline = System.currentTimeMillis() + 300_000L
+                val deadline = System.currentTimeMillis() + SCAN_WINDOW_MS
                 while (res == null && !wifiHold && currentCoroutineContext().isActive && System.currentTimeMillis() < deadline) {
-                    res = withTimeoutOrNull(1000L) { hit.await() }
+                    res = withTimeoutOrNull(500L) { hit.await() }
                 }
                 autoScanCallback = null
                 runCatching { scanner.stopScan(cb) }
                 val found = res
                 if (found != null && !wifiHold && !sessionMutex.isLocked && _state.value.autoReceive) {
                     sessionMutex.withLock { viaBleAuto(found.first, found.second) }
-                } else if (wifiHold) {
-                    delay(800)
+                } else {
+                    delay(if (wifiHold) 800 else SCAN_REST_MS)
                 }
             } catch (e: Exception) {
                 autoScanCallback = null
