@@ -97,6 +97,7 @@ private enum class SettingsPage(val title: String) {
     USAGE("使用方式"),
     TRANSPORT("传输"),
     CONNECTION("连接"),
+    GEO("蓝牙定位"),
     CLOUD("云创"),
     STORAGE("存储"),
     DIAGNOSTICS("诊断"),
@@ -376,6 +377,12 @@ private fun SettingsHome(
                 )
                 RowDivider()
                 SettingsRow(
+                    title = "定位",
+                    value = "蓝牙 GPS",
+                    onClick = { onOpen(SettingsPage.GEO) },
+                )
+                RowDivider()
+                SettingsRow(
                     title = "云创",
                     value = if (cloudEnabled) "已开启" else "已关闭",
                     onClick = { onOpen(SettingsPage.CLOUD) },
@@ -494,6 +501,7 @@ private fun SettingsDetail(
                     onPairCamera = onPairCamera,
                     onClearPairingNote = onClearPairingNote,
                 )
+                SettingsPage.GEO -> GeoTagPanel()
                 SettingsPage.CLOUD -> CloudPanel(
                     enabled = cloudEnabled,
                     onEnabledChange = onCloudEnabled,

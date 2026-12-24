@@ -107,6 +107,8 @@ Z 6II 在 `GetDeviceInfo` 中上报型号 `Z 6_2`（Z 7II 为 `Z 7_2`），App �
 - 下载进行时暂停取景帧请求与参数轮询；下载、取景期间跳过额外心跳；后台心跳间隔加倍（`setAppInForeground`）。
 - 切到其他栏目或息屏时停止取景与参数刷新，并恢复普通 Wi-Fi 锁；屏幕常亮只在下载或遥控栏可见时保持。
 
+**蓝牙定位**：设置 → 蓝牙定位扫描并配对处于「连接至智能设备 → 配对（蓝牙）→ 开始配对」的相机（BLE 服务 `0000de00-3dd4-4255-8d62-6dc7b9bd5561`）；配对走 Blowfish 四阶段握手（写入控制器名到 `0x2002`，等待 `0x2008` 的 `01 00` 通知），断开 BLE 后经经典蓝牙发现/绑定，再重连 BLE 用保存的 device/nonce 重新握手并写入 41 字节 `GEO` 报文（`0x2007`）。手机定位使用系统 `LocationManager`（GPS + 网络），前台服务常驻并自动重连；坐标按「度 + 分 + 两位分的小数」编码，`WGS-84` 标准字段；相机拍出的 JPEG / NEF 直接带 GPS 坐标。
+
 **压缩 JPG（即时分享）**：在手机上把静帧缩到长边 1920px 并按质量 85 重编码为 JPG。JPG 先完整下载再压缩；
 RAW+JPG 同拍只保留 JPG 再压缩；只有 RAW 时使用相机内嵌大预览（`0x90C4 GetLargeThumb`，本身不超过 1920px 就
 原样保存，超出则先缩小）；视频始终下载原文件。导入记录按画质分开存（`handle:size` 为原图，
@@ -123,7 +125,7 @@ RAW+JPG 同拍只保留 JPG 再压缩；只有 RAW 时使用相机内嵌大预�
 # JDK 17 + Android SDK 35
 ./gradlew :app:assembleRelease \
   -PkeystoreProperties=/absolute/path/to/keystore.properties   # 产物：app/build/outputs/apk/release/app-release.apk
-./gradlew :app:testDebugUnitTest    # 68 项测试，含进程内假相机的 PTP/IP 回环测试
+./gradlew :app:testDebugUnitTest    # 74 项测试，含进程内假相机的 PTP/IP 回环测试
 ```
 
 发布签名材料**不在仓库内**。签名密钥、口令与 `keystore.properties` 由维护者在仓库外保管，通过
