@@ -44,6 +44,8 @@ class PtpSppClient(
     private val classicAddress: String,
     private val deviceId8: ByteArray,
     private val onEvent: ((SppPacket.Event) -> Unit)? = null,
+    /** Byte progress while a bulk response (e.g. 0x9522 image) is arriving. */
+    private val onDataProgress: ((Int, Int) -> Unit)? = null,
     /** Cameras advertising BTC cooperation expect the phone to be the RFCOMM server. */
     private val preferServer: Boolean = false,
 ) : Closeable {
@@ -132,7 +134,7 @@ class PtpSppClient(
         socket = sock
         val ins = sock.inputStream
         val outs = sock.outputStream
-        input = ins
+        input = java.io.BufferedInputStream(ins, 128 * 1024)
         output = outs
         Diagnostics.log("SPP 开始 LSS 认证（${sock.remoteDevice.address}）")
         try {
@@ -292,6 +294,7 @@ class PtpSppClient(
                         runCatching { onEvent?.invoke(parsed) }
                     }
                     is SppPacket.DataProgress -> {
+                        runCatching { onDataProgress?.invoke(parsed.received, parsed.expected) }
                         if (parsed.received == 0 || parsed.received == parsed.expected) {
                             Diagnostics.log("SPP 数据进度 ${parsed.received}/${parsed.expected}")
                         }

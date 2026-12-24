@@ -215,7 +215,6 @@ class SppStreamParser {
         val type = SppCodec.u16(payload, 4)
         val code = SppCodec.u16(payload, 6)
         val trans = SppCodec.u32(payload, 8)
-        val rest = if (payload.size > 12) payload.copyOfRange(12, payload.size) else ByteArray(0)
         return when (type) {
             SppCodec.PTP_DATA -> {
                 // The first wrapped data packet tells us the total data size and
@@ -223,10 +222,13 @@ class SppStreamParser {
                 if (outerB3 != 1 && outerB3 != 3) bulk = true
                 expectedDataLen = (innerLen - 12).toLong() and 0xFFFFFFFFL
                 transId = trans
-                buffer.write(rest)
+                // Write straight out of the payload array (no per-chunk copy).
+                val dataStart = 12
+                if (payload.size > dataStart) buffer.write(payload, dataStart, payload.size - dataStart)
                 SppPacket.DataProgress(buffer.size(), expectedDataLen.toInt())
             }
             SppCodec.PTP_RESP -> {
+                val rest = if (payload.size > 12) payload.copyOfRange(12, payload.size) else ByteArray(0)
                 val count = (((innerLen - 12) / 4).coerceIn(0, 5))
                 val params = IntArray(count) { i -> SppCodec.u32(rest, i * 4) }
                 if (transId != trans) reset0()
@@ -246,6 +248,7 @@ class SppStreamParser {
                 }
             }
             SppCodec.PTP_EVENT -> {
+                val rest = if (payload.size > 12) payload.copyOfRange(12, payload.size) else ByteArray(0)
                 val count = (((innerLen - 12) / 4).coerceIn(0, 3))
                 val params = IntArray(count) { i -> SppCodec.u32(rest, i * 4) }
                 SppPacket.Event(code, params)
@@ -255,11 +258,10 @@ class SppStreamParser {
                 header[2].toInt() and 0xFF,
                 outerB3,
                 innerLen,
-                rest,
+                if (payload.size > 12) payload.copyOfRange(12, payload.size) else ByteArray(0),
             )
         }
     }
-
     private fun parseChunk(b3: Int, payload: ByteArray): SppPacket? {
         if (b3 == 3) {
             val marker = SppPacket.Marker(transId, "end-3")

@@ -486,6 +486,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
         val apertureRaw = scalar(0x5007, 2)
         val isoRaw = scalar(0x500F, 2)
         val shutterRaw = scalar(0x500D, 4)
+        val vendorShutter = runCatching { client.readProp(0xD100) }.getOrNull()?.takeIf { it.size >= 4 }?.let { u32v(it, 0).toInt() }
         val focalBytes = runCatching { client.readProp(0x5008) }.getOrNull()
 
         val mode = when (modeRaw) {
@@ -524,7 +525,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
                 "mode" -> modeRaw?.let { control.copy(current = it) } ?: control
                 "aperture" -> apertureRaw?.let { control.copy(current = it) } ?: control
                 "iso" -> isoRaw?.let { control.copy(current = it) } ?: control
-                "shutter" -> shutterRaw?.let { control.copy(current = it) } ?: control
+                "shutter" -> if (control.prop == 0xD100) (vendorShutter?.let { control.copy(current = it) } ?: control) else (shutterRaw?.let { control.copy(current = it) } ?: control)
                 else -> control
             }
         }
@@ -841,8 +842,14 @@ class NikonLinkRepository private constructor(private val app: Application) {
         // Focus mode: SnapBridge writes the vendor property 0xD061 (UINT8 values
         // 0=AF-S, 1=AF-C, 4=MF, 5=AF-A). Fall back to the standard 0x500A if the
         // vendor property is missing (kept read-only unless its descriptor allows writes).
+        // Vendor shutter speed (0xD100) replaces the read-only 0x500D entry when present.
+        runCatching { readShutterControl() }.getOrNull()?.let { sc ->
+            out.removeAll { it.key == "shutter" }
+            out.add(sc)
+        }
         runCatching { readFocusControl() }.getOrNull()?.let { out.add(it) }
         runCatching { readAfAreaControl() }.getOrNull()?.let { out.add(it) }
+        runCatching { readFaceDetectionControl() }.getOrNull()?.let { out.add(it) }
         _controls.value = out
         Diagnostics.log("参数控制：" + out.joinToString(" ") {
             "${it.label}=${it.current}${if (it.writable) "(可写)" else "(只读)"}/${it.options.size}项"
@@ -890,7 +897,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
         return null
     }
 
-    /** Nikon AF-area mode (vendor 0xD05D): single / wide / auto-area incl. people & animal detection. */
+    /** Nikon AF-area mode (vendor 0xD05D, UINT16). Values follow SnapBridge's table (0x80xx family). */
     private suspend fun readAfAreaControl(): CameraControl? {
         val desc = runCatching { client.propDescriptor(0xD05D) }.getOrNull() ?: return null
         if (desc.size < 5) return null
@@ -900,22 +907,140 @@ class NikonLinkRepository private constructor(private val app: Application) {
         val raw = runCatching { client.readProp(0xD05D) }.getOrNull() ?: return null
         if (raw.size < sz) return null
         val current = readTyped(raw, 0, type)
-        val names = listOf(
-            0 to "单点",
-            1 to "动态",
-            2 to "宽 S",
-            3 to "宽 L",
-            4 to "自动",
-            5 to "人脸",
-            6 to "动物",
+        val options = parseEnumOptions(desc, type, sz) { v -> afAreaLabel(v) }
+        if (options.isEmpty()) {
+            val known = listOf(
+                0x8010, 0x8011, 0x8012, 0x8018, 0x8019, 0x801A, 0x801B, 0x8020, 0x8021,
+                2, 0x8013, 0x8014, 0x8017, 0x801E, 0x801F,
+            )
+            known.forEach { v -> options.add(ParamOption(v, afAreaLabel(v))) }
+        }
+        if (options.none { it.raw == current }) options.add(0, ParamOption(current, afAreaLabel(current)))
+        val writable = desc[4].toInt() == 1
+        Diagnostics.log(
+            "AF 区域属性 0xD05D：type=0x%04X writable=%s current=0x%04X options=${options.joinToString("/") { it.label }}"
+                .format(type, writable, current),
         )
-        val options = names.map { (v, label) -> ParamOption(v, label) }.toMutableList()
-        if (options.none { it.raw == current }) options.add(ParamOption(current, "模式 $current"))
-        val writable = desc[4].toInt() == 1 || true // probe by write; rejected writes are reverted with a toast
-        Diagnostics.log("AF 区域属性 0xD05D：type=0x%04X writable=%s current=%d".format(type, desc[4].toInt() == 1, current))
         return CameraControl("afarea", "对焦区域", 0xD05D, type, current, writable, options)
     }
 
+    private fun afAreaLabel(v: Int): String = when (v) {
+        0x8010 -> "单点"
+        2 -> "动态"
+        0x8011 -> "自动"
+        0x8012 -> "3D"
+        0x8013 -> "动态M"
+        0x8014 -> "动态L"
+        0x8017 -> "PIN"
+        0x8018 -> "宽S"
+        0x8019 -> "宽L"
+        0x801A -> "宽L人"
+        0x801B -> "宽L动物"
+        0x801E -> "C1"
+        0x801F -> "C2"
+        0x8020 -> "自动人"
+        0x8021 -> "自动动物"
+        else -> "模式 0x%04X".format(v)
+    }
+
+    /** Face / eye / animal detection (vendor 0xD09D, UINT8: 0 off, 1 face, 2 face+eye, 3 animal). */
+    private suspend fun readFaceDetectionControl(): CameraControl? {
+        val desc = runCatching { client.propDescriptor(0xD09D) }.getOrNull() ?: return null
+        if (desc.size < 5) return null
+        val type = u16(desc, 2)
+        val sz = typeSize(type)
+        if (sz <= 0) return null
+        val raw = runCatching { client.readProp(0xD09D) }.getOrNull() ?: return null
+        if (raw.size < sz) return null
+        val current = readTyped(raw, 0, type)
+        val options = mutableListOf(
+            ParamOption(0, "关闭"),
+            ParamOption(1, "人脸"),
+            ParamOption(2, "人脸+眼"),
+            ParamOption(3, "动物"),
+        )
+        if (options.none { it.raw == current }) options.add(0, ParamOption(current, "值 $current"))
+        val writable = desc[4].toInt() == 1
+        Diagnostics.log("人脸检测属性 0xD09D：type=0x%04X writable=%s current=%d".format(type, writable, current))
+        return CameraControl("facedet", "人脸检测", 0xD09D, type, current, writable, options)
+    }
+
+    /**
+     * Shutter speed for remote control. 0x500D is read-only on Z bodies, so SnapBridge
+     * uses vendor property 0xD100 with values encoded as (numerator << 16) | denominator
+     * in seconds: 1/125 = 0x0001007D, 2s = 0x00020001, 2.5s = 0x00050002.
+     */
+    private suspend fun readShutterControl(): CameraControl? {
+        val desc = runCatching { client.propDescriptor(0xD100) }.getOrNull() ?: return null
+        if (desc.size < 5) return null
+        val type = u16(desc, 2)
+        val sz = typeSize(type)
+        if (sz < 4) return null
+        val raw = runCatching { client.readProp(0xD100) }.getOrNull()
+        val current = if (raw != null && raw.size >= sz) readTyped(raw, 0, type) else 0
+        val options = parseEnumOptions(desc, type, sz) { v -> shutterVendorLabel(v) }
+        if (options.isEmpty()) {
+            shutterVendorFallback().forEach { (num, den) ->
+                val v = (num shl 16) or den
+                options.add(ParamOption(v, shutterVendorLabel(v)))
+            }
+        }
+        if (current != 0 && options.none { it.raw == current }) options.add(0, ParamOption(current, shutterVendorLabel(current)))
+        val writable = desc[4].toInt() == 1
+        Diagnostics.log("快门属性 0xD100：type=0x%04X writable=%s current=0x%08X items=${options.size}".format(type, writable, current))
+        return CameraControl("shutter", "快门", 0xD100, type, current, writable, options)
+    }
+
+    private fun shutterVendorFallback(): List<Pair<Int, Int>> {
+        val pairs = ArrayList<Pair<Int, Int>>()
+        for (den in intArrayOf(8000, 6400, 5000, 4000, 3200, 2500, 2000, 1600, 1250, 1000, 800, 640, 500, 400, 320, 250, 200, 160, 125, 100, 80, 60, 50, 40, 30, 25, 20, 15, 13, 10, 8, 6, 5, 4, 3)) {
+            pairs.add(1 to den)
+        }
+        pairs.add(2 to 5)   // 0.4 s (displayed 1/2.5)
+        pairs.add(1 to 2)
+        pairs.add(5 to 8)   // 0.625 s
+        pairs.add(1 to 1)
+        for (num in intArrayOf(2, 3, 4, 5, 6, 8, 10, 15, 20, 30)) pairs.add(num to 1)
+        return pairs
+    }
+
+    private fun shutterVendorLabel(v: Int): String {
+        if (v == 0) return "—"
+        val num = (v ushr 16) and 0xFFFF
+        val den = v and 0xFFFF
+        if (num <= 0 || den <= 0) return "0x%08X".format(v)
+        return when {
+            num == 1 -> if (den == 1) "1s" else "1/$den"
+            den == 1 -> "${num}s"
+            num < den -> "1/%.1f".format(den.toDouble() / num)
+            num % den == 0 -> "${num / den}s"
+            else -> "%.1f".format(num.toDouble() / den)
+        }
+    }
+
+    private fun controlShownLabel(control: CameraControl, raw: Int): String =
+        if (control.key == "shutter" && control.prop == 0xD100) shutterVendorLabel(raw) else labelFor(control.key, raw)
+
+    /** Parses an enumeration-form property descriptor (form 2) using [label] for each raw value. */
+    private fun parseEnumOptions(
+        desc: ByteArray,
+        type: Int,
+        sz: Int,
+        label: (Int) -> String,
+    ): MutableList<ParamOption> {
+        val options = ArrayList<ParamOption>()
+        val formOff = 5 + 2 * sz
+        if (desc.size <= formOff || desc[formOff].toInt() != 2 || desc.size < formOff + 3) return options
+        val count = u16(desc, formOff + 1)
+        var off = formOff + 3
+        for (i in 0 until count.coerceAtMost(300)) {
+            if (off + sz > desc.size) break
+            val v = readTyped(desc, off, type)
+            options.add(ParamOption(v, label(v)))
+            off += sz
+        }
+        return options
+    }
     /** Last control write error, shown as a toast on the remote page. */
     private val _controlError = MutableStateFlow<String?>(null)
     val controlError: StateFlow<String?> = _controlError
@@ -940,7 +1065,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
                     "mode" -> info.copy(mode = labelFor(control.key, raw))
                     "aperture" -> info.copy(aperture = labelFor(control.key, raw))
                     "iso" -> info.copy(iso = labelFor(control.key, raw))
-                    "shutter" -> info.copy(shutter = labelFor(control.key, raw))
+                    "shutter" -> info.copy(shutter = controlShownLabel(control, raw))
                     else -> info
                 }
             }
@@ -951,7 +1076,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
                 }
                 val failed = result.exceptionOrNull()
                 Diagnostics.log(
-                    "设置 ${control.label}=${labelFor(control.key, raw)} -> " +
+                    "设置 ${control.label}=${controlShownLabel(control, raw)} -> " +
                         (failed?.let { humanError(it) } ?: "OK"),
                 )
                 // Give the body a moment before reading back; otherwise the old

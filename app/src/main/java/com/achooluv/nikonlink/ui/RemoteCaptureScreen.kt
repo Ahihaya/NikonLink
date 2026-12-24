@@ -291,7 +291,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                 Spacer(Modifier.height(8.dp))
             }
             // Pro-mode order: mode, shutter, ISO, aperture, EV, WB, focus mode, AF area, drive.
-            val keys = listOf("mode", "shutter", "iso", "aperture", "ev", "wb", "focus", "afarea", "drive")
+            val keys = listOf("mode", "shutter", "iso", "aperture", "ev", "wb", "focus", "afarea", "facedet", "drive")
             val items = keys.mapNotNull { key -> controls.find { it.key == key } }
             Column(
                 Modifier

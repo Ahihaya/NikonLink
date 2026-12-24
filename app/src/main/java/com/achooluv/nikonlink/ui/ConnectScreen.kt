@@ -453,17 +453,43 @@ private fun BluetoothSection(
                 tint = tint,
                 title = pair.first,
                 subtitle = pair.second,
-                busy = btEnabled && (scanning || pairing || receiving),
+                busy = btEnabled && (scanning || pairing || (receiving && btState.rxExpected == 0)),
             )
         }
         AnimatedVisibility(visible = receiving) {
             Column {
                 Spacer(Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                    color = NikonYellow,
-                    trackColor = InkLine,
-                )
+                if (btState.rxExpected > 0) {
+                    val fraction = (btState.rxReceived.toFloat() / btState.rxExpected).coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                        color = NikonYellow,
+                        trackColor = InkLine,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "已接收 ${btState.rxReceived / 1024} KB / ${btState.rxExpected / 1024} KB" +
+                                if (btState.rxSpeedKbps > 0) " · ${btState.rxSpeedKbps} KB/s" else "",
+                            color = PaperDim,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "${(fraction * 100).toInt()}%",
+                            color = NikonYellow,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                        color = NikonYellow,
+                        trackColor = InkLine,
+                    )
+                }
             }
         }
 

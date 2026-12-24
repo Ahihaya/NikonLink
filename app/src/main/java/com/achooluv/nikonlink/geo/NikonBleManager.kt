@@ -315,7 +315,7 @@ class NikonBleManager private constructor(private val app: Context) {
     }
 
     /** Makes sure the saved camera has a live authenticated BLE session (connecting if needed). */
-    suspend fun ensureBleSession(timeoutMs: Long = 12_000L): Boolean {
+    suspend fun ensureBleSession(timeoutMs: Long = 12_000L, preferDevice: android.bluetooth.BluetoothDevice? = null): Boolean {
         if (wifiQuiet) return false
         if (activeSession?.isOpen == true && _state.value.phase == BlePhase.Ready) return true
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -334,7 +334,8 @@ class NikonBleManager private constructor(private val app: Context) {
                 val nonce = prefs.getLong(KEY_NONCE, 0L)
                 val controllerName = prefs.getString(KEY_CONTROLLER, null) ?: controllerName()
                 _state.update { it.copy(phase = BlePhase.Connecting, message = "正在连接已配对相机蓝牙…") }
-                val bleDevice = findBleForReconnect(savedName, deviceId, 8_000)
+                val bleDevice = preferDevice
+                    ?: findBleForReconnect(savedName, deviceId, 8_000)
                     ?: (if (savedAddress.isNotBlank()) {
                         runCatching { adapter?.getRemoteDevice(savedAddress) }.getOrNull()
                     } else {

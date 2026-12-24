@@ -87,6 +87,10 @@ data class BtCameraState(
     val photos: List<BtPhoto> = emptyList(),
     val savedImages: List<BtSavedImage> = emptyList(),
     val lastEvent: String? = null,
+    /** Live byte progress of the photo currently arriving over Classic Bluetooth SPP. */
+    val rxReceived: Int = 0,
+    val rxExpected: Int = 0,
+    val rxSpeedKbps: Int = 0,
 ) {
     val ready: Boolean get() = phase == BtLinkPhase.SppReady
 }
@@ -115,10 +119,47 @@ class BluetoothCameraManager private constructor(private val app: Context) {
     /** True while Wi-Fi is connected/transferring: BLE scanning would steal 2.4 GHz throughput. */
     /** Listen window per cycle; between windows the scanner is stopped to save battery. */
     private val POLL_INTERVAL_MS = 2_500L
-    private val SCAN_WINDOW_MS = 8_000L
-    private val SCAN_REST_MS = 8_000L
+    private val SCAN_WINDOW_MS = 5_000L
+    private val SCAN_REST_MS = 2_000L
 
     @Volatile private var wifiHold = false
+    @Volatile private var rxLastAt = 0L
+    @Volatile private var rxLastBytes = 0
+
+    /** Called from the SPP reader thread for every DataProgress chunk (throttled UI updates). */
+    private fun onSppDataProgress(received: Int, expected: Int) {
+        if (received <= 0 || expected <= 0) return
+        val now = System.currentTimeMillis()
+        val st = _state.value
+        val newImage = expected != st.rxExpected || received < st.rxReceived
+        if (newImage) {
+            rxLastAt = now
+            rxLastBytes = 0
+        }
+        if (!newImage && received != expected && now - rxLastAt < 150L) return
+        val elapsed = (now - rxLastAt).coerceAtLeast(1)
+        val inst = (received - rxLastBytes).coerceAtLeast(0) * 1000L / elapsed
+        val prev = st.rxSpeedKbps * 1024L
+        val speed = if (newImage || prev <= 0) inst else (prev * 2 + inst) / 3
+        rxLastAt = now
+        rxLastBytes = received
+        _state.update {
+            it.copy(
+                rxReceived = received,
+                rxExpected = expected,
+                rxSpeedKbps = (speed / 1024).toInt(),
+            )
+        }
+    }
+
+    private fun clearRxProgress() {
+        rxLastAt = 0L
+        rxLastBytes = 0
+        val st = _state.value
+        if (st.rxReceived != 0 || st.rxExpected != 0 || st.rxSpeedKbps != 0) {
+            _state.update { it.copy(rxReceived = 0, rxExpected = 0, rxSpeedKbps = 0) }
+        }
+    }
 
     fun setWifiHold(hold: Boolean) {
         wifiHold = hold
@@ -257,6 +298,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 classicAddress = classic,
                 deviceId8 = deviceId,
                 onEvent = { event -> handleSppEvent(event) },
+                onDataProgress = { received, expected -> onSppDataProgress(received, expected) },
                 preferServer = useServer,
             )
             client.sppMaxDataLength = cfg.sppMaxDataLength
@@ -613,7 +655,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 runCatching { socket.close() }
                 return@withLock
             }
-            val client = PtpSppClient(app, classic, deviceId, onEvent = { ev -> handleSppEvent(ev) }, preferServer = true)
+            val client = PtpSppClient(app, classic, deviceId, onEvent = { ev -> handleSppEvent(ev) }, onDataProgress = { received, expected -> onSppDataProgress(received, expected) }, preferServer = true)
             spp = client
             _state.update {
                 it.copy(
@@ -714,7 +756,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                     if (!sessionMutex.isLocked && !_state.value.busy && _state.value.autoReceive) {
                         sessionMutex.withLock { viaBleAuto(null, 0x02) }
                     }
-                    delay(1200)
+                    delay(400)
                     continue
                 }
                 // Link dropped, paused or Wi-Fi took over: drop the stale session and retry.
@@ -730,10 +772,10 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 if (flags and 0x02 != 0) {
                     // Camera advertises pending photos (awake or deep sleep with Send while off).
                     sessionMutex.withLock { viaBleAuto(hit.first, flags) }
-                    delay(1200)
+                    delay(400)
                 } else {
                     // Camera is awake with nothing pending: open a persistent BLE standby link.
-                    val ok = runCatching { ble.ensureBleSession(15_000L) }.getOrDefault(false)
+                    val ok = runCatching { ble.ensureBleSession(15_000L, hit.first) }.getOrDefault(false)
                     if (!ok) delay(SCAN_REST_MS)
                 }
             } else {
@@ -898,13 +940,14 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 classicAddress = classic,
                 deviceId8 = deviceId,
                 onEvent = { ev -> handleSppEvent(ev) },
+                onDataProgress = { received, expected -> onSppDataProgress(received, expected) },
                 preferServer = coop,
             )
             client.sppMaxDataLength = cfg.sppMaxDataLength
             spp = client
             _state.update { it.copy(phase = BtLinkPhase.SppConnecting) }
             try {
-                client.connect(timeoutMs = 30_000L) {
+                client.connect(timeoutMs = 15_000L) {
                     val st = ble.writeBle(NikonBleUuids.ESTABLISH, byteArrayOf(0x02), timeoutMs = 3_000)
                     Diagnostics.log("BLE 写 0x2005=0x02 status=$st，随后断开 BLE 等待相机回连经典蓝牙")
                     delay(150)
@@ -971,6 +1014,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                     continue
                 }
                 // 3 = 2MP JPEG class (SnapBridge's GetLssImage 2MP request); 1 = VGA.
+                clearRxProgress()
                 val img = client.getLssImage(handle, 3, timeoutMs = 45_000L)
                 if (img.code != Ptp.RESP_OK) throw IOException("0x9522 返回 0x%04x".format(img.code))
                 if (img.payload.isEmpty()) throw IOException("0x9522 返回空数据")
@@ -995,6 +1039,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 _state.update { it.copy(message = "接收 handle=$handle 失败：${e.message}") }
             }
         }
+        clearRxProgress()
         runCatching { client.setAutoTransfer(false) }
         runCatching { client.closeSession() }
         _state.update {
@@ -1149,6 +1194,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
         if (client != null) {
             runCatching { client.close() }
         }
+        clearRxProgress()
     }
 
     private fun extractJpeg(bytes: ByteArray): ByteArray {
