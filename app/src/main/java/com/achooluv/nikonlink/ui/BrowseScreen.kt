@@ -427,7 +427,7 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                 label = "browseView",
             ) { mode ->
             if (mode == BrowseView.LOCAL) {
-                LocalGallery(Modifier.fillMaxSize())
+                LocalGallery(Modifier.fillMaxSize(), onOpenFilter = onFilterImage)
             } else if (!connected) {
                 EmptyState("先连接相机", "连接成功后，这里会显示存储卡里的照片、视频与 RAW。")
             } else if (visible.isEmpty() && busy) {

@@ -33,7 +33,7 @@ class SettingsStore(context: Context) {
                 .putBoolean(KEY_SHOW_DRIVE, false)
                 .putBoolean(KEY_SHOW_INTERVAL, false)
                 .putBoolean(KEY_SHOW_TIMER, false)
-                .putInt(KEY_LV_QUALITY, 0)
+                .putInt(KEY_LV_QUALITY, 2)
                 .putBoolean(KEY_TOOLS_V2, true)
                 .apply()
         }
@@ -45,7 +45,8 @@ class SettingsStore(context: Context) {
     /** Hide Nikon Imaging Cloud (tab, palette entry, favourites filter) when off. */
     val cloudEnabled = MutableStateFlow(prefs.getBoolean(KEY_CLOUD_ENABLED, true))
     /** Automatically pick live-view size/compression from the measured link speed. */
-    val liveViewAuto = MutableStateFlow(prefs.getBoolean(KEY_LIVE_VIEW_AUTO, true))
+    // Default to the crisp 高画质 preset; auto adaptation stays off unless the user turns it on.
+    val liveViewAuto = MutableStateFlow(prefs.getBoolean(KEY_LIVE_VIEW_AUTO, false))
 
     fun setCloudEnabled(enabled: Boolean) {
         cloudEnabled.value = enabled
@@ -227,7 +228,7 @@ class SettingsStore(context: Context) {
         autoPull.value = false
         keepAlive.value = true
         cloudEnabled.value = true
-        liveViewAuto.value = true
+        liveViewAuto.value = false
         showRawThumbnails.value = true
         pairJpeg.value = true
         favoritesOnly.value = false
@@ -235,7 +236,7 @@ class SettingsStore(context: Context) {
         transferQuality.value = TransferQuality.ORIGINAL
         keepAliveSeconds.value = 15
         selfTimerSeconds.value = 0
-        liveViewQuality.value = 0
+        liveViewQuality.value = 2
         focusPeaking.value = false
         gridLines.value = false
         showGrid.value = false
@@ -249,7 +250,7 @@ class SettingsStore(context: Context) {
     }
 
         /** 0 = 流畅 (VGA), 1 = 标准 (XGA), 2 = 高画质 (XGA Fine). */
-    val liveViewQuality = MutableStateFlow(prefs.getInt(KEY_LV_QUALITY, 0))
+    val liveViewQuality = MutableStateFlow(prefs.getInt(KEY_LV_QUALITY, 2))
     val focusPeaking = MutableStateFlow(prefs.getBoolean(KEY_PEAKING, false))
     val gridLines = MutableStateFlow(prefs.getBoolean(KEY_GRID, false))
 
@@ -280,7 +281,7 @@ class SettingsStore(context: Context) {
         showDrive.value = false
         showInterval.value = false
         showTimer.value = false
-        liveViewQuality.value = 0
+        liveViewQuality.value = 2
         prefs.edit()
             .putBoolean(KEY_SHOW_GRID, false)
             .putBoolean(KEY_SHOW_PEAK, false)
@@ -288,7 +289,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_SHOW_DRIVE, false)
             .putBoolean(KEY_SHOW_INTERVAL, false)
             .putBoolean(KEY_SHOW_TIMER, false)
-            .putInt(KEY_LV_QUALITY, 0)
+            .putInt(KEY_LV_QUALITY, 2)
             .putBoolean(KEY_TOOLS_V3, true)
             .apply()
     }

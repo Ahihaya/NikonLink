@@ -436,7 +436,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
 
     /** Level picked by [AdaptivePreviewController] while auto quality is on. */
     @Volatile
-    private var autoPreviewLevel = 0
+    private var autoPreviewLevel = AdaptivePreviewController.MAX_LEVEL
 
     private var liveViewJob: Job? = null
     private var paramJob: Job? = null
@@ -543,7 +543,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
         // now and start the auto preset at the fast level so the first frame lands
         // quickly, then let the controller climb if the link can afford it.
         wifi.acquireLock(lowLatency = true)
-        if (settings.liveViewAuto.value) autoPreviewLevel = 0
+        if (settings.liveViewAuto.value) autoPreviewLevel = AdaptivePreviewController.MAX_LEVEL
         remoteStartJob = scope.launch {
             try {
                 _remote.value = RemoteState.Starting
@@ -814,8 +814,9 @@ class NikonLinkRepository private constructor(private val app: Application) {
                 if (key == "shutter") type = 0x0006
                 if (type == 0) type = 0x0004
             }
-            // 0x500D advertises Get/Set in M mode but still rejects writes with 0x201C.
-            if (key == "shutter") writable = false
+            // 0x500D / 0x5007 only accept writes in M (and sometimes A) mode. Try the write
+            // anyway: the camera validates it and the UI reverts + reports if rejected.
+            if (key == "shutter" || key == "aperture") writable = options.isNotEmpty()
             // Only keep the modes a Z body actually exposes.
             if (key == "mode") {
                 options.removeAll { it.raw !in setOf(1, 2, 3, 4, 5) }
@@ -841,6 +842,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
         // 0=AF-S, 1=AF-C, 4=MF, 5=AF-A). Fall back to the standard 0x500A if the
         // vendor property is missing (kept read-only unless its descriptor allows writes).
         runCatching { readFocusControl() }.getOrNull()?.let { out.add(it) }
+        runCatching { readAfAreaControl() }.getOrNull()?.let { out.add(it) }
         _controls.value = out
         Diagnostics.log("参数控制：" + out.joinToString(" ") {
             "${it.label}=${it.current}${if (it.writable) "(可写)" else "(只读)"}/${it.options.size}项"
@@ -888,6 +890,40 @@ class NikonLinkRepository private constructor(private val app: Application) {
         return null
     }
 
+    /** Nikon AF-area mode (vendor 0xD05D): single / wide / auto-area incl. people & animal detection. */
+    private suspend fun readAfAreaControl(): CameraControl? {
+        val desc = runCatching { client.propDescriptor(0xD05D) }.getOrNull() ?: return null
+        if (desc.size < 5) return null
+        val type = u16(desc, 2)
+        val sz = typeSize(type)
+        if (sz <= 0) return null
+        val raw = runCatching { client.readProp(0xD05D) }.getOrNull() ?: return null
+        if (raw.size < sz) return null
+        val current = readTyped(raw, 0, type)
+        val names = listOf(
+            0 to "单点",
+            1 to "动态",
+            2 to "宽 S",
+            3 to "宽 L",
+            4 to "自动",
+            5 to "人脸",
+            6 to "动物",
+        )
+        val options = names.map { (v, label) -> ParamOption(v, label) }.toMutableList()
+        if (options.none { it.raw == current }) options.add(ParamOption(current, "模式 $current"))
+        val writable = desc[4].toInt() == 1 || true // probe by write; rejected writes are reverted with a toast
+        Diagnostics.log("AF 区域属性 0xD05D：type=0x%04X writable=%s current=%d".format(type, desc[4].toInt() == 1, current))
+        return CameraControl("afarea", "对焦区域", 0xD05D, type, current, writable, options)
+    }
+
+    /** Last control write error, shown as a toast on the remote page. */
+    private val _controlError = MutableStateFlow<String?>(null)
+    val controlError: StateFlow<String?> = _controlError
+
+    fun clearControlError() {
+        _controlError.value = null
+    }
+
     /** Writes one parameter and refreshes the overlay values. */
     fun setControl(control: CameraControl, raw: Int) {
         scope.launch {
@@ -910,17 +946,25 @@ class NikonLinkRepository private constructor(private val app: Application) {
             }
             try {
                 val payload = encodeTyped(raw, control.type)
-            val result = runCatching {
-                client.writeProp(control.prop, payload)
-            }
+                val result = runCatching {
+                    client.writeProp(control.prop, payload)
+                }
+                val failed = result.exceptionOrNull()
                 Diagnostics.log(
                     "设置 ${control.label}=${labelFor(control.key, raw)} -> " +
-                        (result.exceptionOrNull()?.let { humanError(it) } ?: "OK"),
+                        (failed?.let { humanError(it) } ?: "OK"),
                 )
                 // Give the body a moment before reading back; otherwise the old
                 // value wins and the overlay flips back.
                 delay(450)
-                runCatching { refreshRemoteInfo(quiet = true) }
+                if (failed != null) {
+                    _controlError.value = "相机拒绝了「${control.label}」的调整" +
+                        if (control.key == "shutter" || control.key == "aperture") "（请先切到 M 档再试）" else ""
+                    runCatching { refreshControls() }
+                } else {
+                    _controlError.value = null
+                    runCatching { refreshRemoteInfo(quiet = true) }
+                }
             } finally {
                 liveViewPaused = false
             }
@@ -935,7 +979,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
     /** Toggles automatic live-view quality; enabling restarts from the fast level. */
     fun setLiveViewAuto(enabled: Boolean) {
         settings.setLiveViewAuto(enabled)
-        if (enabled) autoPreviewLevel = 0
+        if (enabled) autoPreviewLevel = AdaptivePreviewController.MAX_LEVEL
         applyLiveViewQuality()
     }
 
@@ -1120,7 +1164,8 @@ class NikonLinkRepository private constructor(private val app: Application) {
                             controller = AdaptivePreviewController(current)
                             lastAiLevel = current
                         }
-                        val next = controller.onFrame(frameElapsed, jpeg.size, now)
+                        // Never drop below 标准 (XGA) so the viewfinder stays readable.
+                        val next = controller.onFrame(frameElapsed, jpeg.size, now).coerceAtLeast(1)
                         if (next != current) {
                             autoPreviewLevel = next
                             lastAiLevel = next
@@ -2239,6 +2284,159 @@ class NikonLinkRepository private constructor(private val app: Application) {
         }
     }
 
+    // ------------------------------------------------------ transfer speed test
+
+    data class SpeedTestChunk(
+        val chunkBytes: Int,
+        val bytes: Long,
+        val ms: Long,
+        val mibps: Double,
+        val error: String? = null,
+    )
+
+    data class SpeedTestState(
+        val running: Boolean = false,
+        val step: Int = 0,
+        val totalSteps: Int = 0,
+        val currentLabel: String = "",
+        val results: List<SpeedTestChunk> = emptyList(),
+        val message: String? = null,
+        val done: Boolean = false,
+    ) {
+        val best: SpeedTestChunk? get() = results.filter { it.error == null }.maxByOrNull { it.mibps }
+    }
+
+    private val _speedTest = MutableStateFlow(SpeedTestState())
+    val speedTest: StateFlow<SpeedTestState> = _speedTest
+
+    fun dismissSpeedTest() {
+        if (!_speedTest.value.running) _speedTest.value = SpeedTestState()
+    }
+
+    /**
+     * Guided benchmark: reads roughly 32 MiB from one large card file with chunk sizes
+     * 1/2/4/8/16 MiB (discarding the bytes, nothing is saved) and reports MiB/s for each.
+     */
+    fun runSpeedTest() {
+        if (_speedTest.value.running) return
+        if (_state.value !is ConnState.Connected) {
+            _speedTest.value = SpeedTestState(message = "请先在连接页连上相机 Wi-Fi，再回来测速", done = true)
+            return
+        }
+        scope.launch {
+            val sizes = listOf(1, 2, 4, 8, 16).map { it * 1024 * 1024 }
+            _speedTest.value = SpeedTestState(running = true, totalSteps = sizes.size, message = "正在查找卡上的大文件…")
+            downloadMutex.withLock {
+                wifi.acquireLock(lowLatency = true)
+                val wasPaused = liveViewPaused
+                liveViewPaused = true
+                try {
+                    val file = pickSpeedTestFile()
+                    if (file == null) {
+                        _speedTest.value = SpeedTestState(
+                            message = "存储卡上没有找到 8MB 以上的照片/RAW，无法测速",
+                            done = true,
+                        )
+                        return@withLock
+                    }
+                    val total = minOf(file.size, 32L * 1024 * 1024)
+                    Diagnostics.log("测速开始：${file.name} 前 ${total / (1024 * 1024)} MiB，分块 1/2/4/8/16 MiB")
+                    val results = ArrayList<SpeedTestChunk>()
+                    val sinkBuf = ByteArray(1024 * 1024)
+                    val discard = object : java.io.OutputStream() {
+                        override fun write(b: Int) {}
+                        override fun write(b: ByteArray, off: Int, len: Int) {}
+                    }
+                    for ((idx, chunk) in sizes.withIndex()) {
+                        if (_state.value !is ConnState.Connected) {
+                            _speedTest.value = SpeedTestState(message = "连接已断开，测速中止", results = results.toList(), done = true)
+                            return@withLock
+                        }
+                        _speedTest.value = SpeedTestState(
+                            running = true,
+                            step = idx + 1,
+                            totalSteps = sizes.size,
+                            currentLabel = "${chunk / (1024 * 1024)} MiB",
+                            results = results.toList(),
+                        )
+                        var offset = 0L
+                        var bytes = 0L
+                        var ms = 0L
+                        var error: String? = null
+                        while (offset < total) {
+                            val want = minOf(chunk.toLong(), total - offset).toInt()
+                            val t0 = System.currentTimeMillis()
+                            try {
+                                val written = client.downloadRange(file.handle, offset, want) { input, count ->
+                                    input.copyTo(discard, count, sinkBuf)
+                                }
+                                val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1)
+                                if (written <= 0L) throw java.io.IOException("相机返回空数据块")
+                                offset += written
+                                bytes += written
+                                ms += dt
+                            } catch (e: Exception) {
+                                error = humanError(e)
+                                break
+                            }
+                        }
+                        val mibps = if (ms > 0) bytes / 1048576.0 / (ms / 1000.0) else 0.0
+                        val chunkResult = SpeedTestChunk(chunk, bytes, ms, mibps, error)
+                        results += chunkResult
+                        Diagnostics.log(
+                            "测速 ${chunk / (1024 * 1024)} MiB：${"%.2f".format(mibps)} MiB/s（${bytes / 1048576} MiB / $ms ms）" +
+                                (error?.let { " 失败：$it" } ?: ""),
+                        )
+                        _speedTest.value = SpeedTestState(
+                            running = true,
+                            step = idx + 1,
+                            totalSteps = sizes.size,
+                            currentLabel = "${chunk / (1024 * 1024)} MiB",
+                            results = results.toList(),
+                        )
+                        delay(300)
+                    }
+                    val best = results.filter { it.error == null }.maxByOrNull { it.mibps }
+                    Diagnostics.log(
+                        "测速完成：最快分块 " +
+                            (best?.let { "${it.chunkBytes / (1024 * 1024)} MiB @ ${"%.2f".format(it.mibps)} MiB/s" } ?: "无可用结果"),
+                    )
+                    _speedTest.value = SpeedTestState(
+                        running = false,
+                        totalSteps = sizes.size,
+                        results = results.toList(),
+                        done = true,
+                        message = best?.let {
+                            "建议使用 ${it.chunkBytes / (1024 * 1024)} MiB 分块（${"%.2f".format(it.mibps)} MiB/s）"
+                        } ?: "测速完成，但每一档都失败了",
+                    )
+                } catch (e: Exception) {
+                    _speedTest.value = SpeedTestState(message = "测速失败：${humanError(e)}", done = true)
+                } finally {
+                    liveViewPaused = wasPaused
+                }
+            }
+        }
+    }
+
+    private suspend fun pickSpeedTestFile(): CameraFile? {
+        _files.value.firstOrNull { it.size >= 8L * 1024 * 1024 && it.kind != FileKind.MOVIE }?.let { return it }
+        val ids = runCatching { client.storageIds() }.getOrNull() ?: IntArray(0)
+        for (id in ids) {
+            val info = runCatching { client.storageInfo(id) }.getOrNull()
+            if (info?.description?.contains("SDRAM", ignoreCase = true) == true) continue
+            val handles = runCatching { client.objectHandles(id) }.getOrNull()?.toList()?.sortedDescending() ?: continue
+            var checked = 0
+            for (h in handles) {
+                if (checked >= 12) break
+                val oi = runCatching { client.objectInfo(h) }.getOrNull() ?: continue
+                checked++
+                val f = CameraFile.from(oi, h)
+                if (f.kind != FileKind.MOVIE && f.size >= 8L * 1024 * 1024) return f
+            }
+        }
+        return null
+    }
     // ------------------------------------------------------ camera deletion
 
     data class DeleteState(

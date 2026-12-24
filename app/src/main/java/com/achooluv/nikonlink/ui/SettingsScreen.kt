@@ -51,6 +51,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -216,6 +217,7 @@ fun SettingsScreen(
             )
         } else {
             SettingsDetail(
+                repo = repo,
                 page = target,
                 onBack = { pageName = null },
                 autoPull = autoPull,
@@ -427,6 +429,7 @@ private fun SettingsHome(
 
 @Composable
 private fun SettingsDetail(
+    repo: NikonLinkRepository,
     page: SettingsPage,
     onBack: () -> Unit,
     autoPull: Boolean,
@@ -485,6 +488,7 @@ private fun SettingsDetail(
                     onConnectionModeChange = onConnectionModeChange,
                 )
                 SettingsPage.TRANSPORT -> TransportPanel(
+                    repo = repo,
                     autoPull = autoPull,
                     eventsSupported = eventsSupported,
                     chunk = chunk,
@@ -731,6 +735,7 @@ private fun CloudPanel(enabled: Boolean, onEnabledChange: (Boolean) -> Unit) {
 
 @Composable
 private fun TransportPanel(
+    repo: NikonLinkRepository,
     autoPull: Boolean,
     eventsSupported: Boolean,
     chunk: Int,
@@ -791,6 +796,135 @@ private fun TransportPanel(
             color = PaperDim,
             fontSize = 11.sp,
             lineHeight = 16.sp,
+        )
+    }
+    Spacer(Modifier.height(14.dp))
+    SpeedTestCard(repo)
+}
+
+@Composable
+private fun SpeedTestCard(repo: NikonLinkRepository) {
+    val st by repo.speedTest.collectAsStateWithLifecycle()
+    var showHelp by remember { mutableStateOf(false) }
+    NikonCard {
+        Caption("传输测速")
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "依次用 1 / 2 / 4 / 8 / 16 MiB 分块各读取卡上一张大文件的前 32 MiB（只测速、不保存），找出当前相机与 Wi-Fi 下最快的分块大小。",
+            color = PaperDim,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier
+                .height(40.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(if (st.running) EndfieldChip else NikonYellow)
+                .clickable(enabled = !st.running) { showHelp = true }
+                .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (st.running) "测速中…（${st.currentLabel}）" else "开始测速",
+                color = if (st.running) PaperDim else Color.Black,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+
+    if (showHelp) {
+        AlertDialog(
+            onDismissRequest = { showHelp = false },
+            containerColor = InkRaised,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("测速前请按提示操作", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("1. 相机开机并保持唤醒（建议把自动关机设为 10 分钟以上）。", color = Paper, fontSize = 13.sp, lineHeight = 19.sp)
+                    Text("2. 手机连上相机 Wi-Fi 热点，或相机和手机连在同一路由器。", color = Paper, fontSize = 13.sp, lineHeight = 19.sp)
+                    Text("3. 回到「连接」页点「连接相机」，确认已显示相机型号。", color = Paper, fontSize = 13.sp, lineHeight = 19.sp)
+                    Text("4. 回到这里点「开始测速」：会用 5 种分块各读约 32 MiB，约 1–3 分钟，期间请勿熄屏或切换 Wi-Fi。", color = Paper, fontSize = 13.sp, lineHeight = 19.sp)
+                    Text("测速期间会自动暂停蓝牙接收、实时取景（如果开着）。", color = PaperDim, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showHelp = false
+                    repo.runSpeedTest()
+                }) { Text("开始测速", color = NikonYellow, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHelp = false }) { Text("取消", color = PaperDim) }
+            },
+        )
+    }
+
+    val showResult = st.running || st.done || st.message != null
+    if (showResult) {
+        AlertDialog(
+            onDismissRequest = { if (!st.running) repo.dismissSpeedTest() },
+            containerColor = InkRaised,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    if (st.running) "正在测速（${st.step}/${st.totalSteps}）" else "测速结果",
+                    color = Paper, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (st.results.isEmpty() && st.message != null) {
+                        Text(st.message.orEmpty(), color = Paper, fontSize = 13.sp, lineHeight = 19.sp)
+                    }
+                    st.results.forEach { r ->
+                        val best = st.best?.chunkBytes == r.chunkBytes && r.error == null
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${r.chunkBytes / (1024 * 1024)} MiB",
+                                color = if (best) NikonYellow else Paper,
+                                fontSize = 14.sp,
+                                fontWeight = if (best) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.width(64.dp),
+                            )
+                            Text(
+                                if (r.error != null) "失败：${r.error}" else "%.2f MiB/s".format(r.mibps),
+                                color = if (r.error != null) Ember else if (best) NikonYellow else Paper,
+                                fontSize = 14.sp,
+                                fontWeight = if (best) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                    if (st.running) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = NikonYellow)
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在测试 ${st.currentLabel} 分块…", color = PaperDim, fontSize = 13.sp)
+                        }
+                    }
+                    if (!st.running && st.message != null && st.results.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(st.message.orEmpty(), color = PaperDim, fontSize = 13.sp, lineHeight = 19.sp)
+                        Text("诊断日志会记录每一档的详细结果（设置 → 诊断 → 复制诊断信息）。", color = PaperDim, fontSize = 11.sp, lineHeight = 16.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                val best = st.best
+                if (!st.running && best != null) {
+                    TextButton(onClick = {
+                        repo.settings.setChunkSize(best.chunkBytes)
+                        repo.dismissSpeedTest()
+                    }) { Text("使用 ${best.chunkBytes / (1024 * 1024)} MiB 分块", color = NikonYellow, fontWeight = FontWeight.SemiBold) }
+                }
+            },
+            dismissButton = {
+                if (!st.running) {
+                    TextButton(onClick = { repo.dismissSpeedTest() }) { Text("关闭", color = PaperDim) }
+                }
+            },
         )
     }
 }

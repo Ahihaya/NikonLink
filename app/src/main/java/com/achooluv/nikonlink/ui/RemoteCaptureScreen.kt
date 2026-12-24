@@ -154,6 +154,14 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
     // picks up fresh values after each optimistic write / read-back.
     val activeControl = editing?.let { picked -> controls.firstOrNull { it.key == picked.key } ?: picked }
 
+    // Surface camera write rejections (e.g. shutter speed outside M mode) as a toast.
+    val controlError by repo.controlError.collectAsStateWithLifecycle()
+    LaunchedEffect(controlError) {
+        val msg = controlError ?: return@LaunchedEffect
+        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+        repo.clearControlError()
+    }
+
     // Rhythm-game style exit: first tap explains, second tap within 1.8 s exits.
     var exitHintVisible by remember { mutableStateOf(false) }
     var exitHintNonce by remember { mutableIntStateOf(0) }
@@ -282,7 +290,8 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            val keys = listOf("mode", "aperture", "iso", "shutter", "ev", "wb", "drive", "focus")
+            // Pro-mode order: mode, shutter, ISO, aperture, EV, WB, focus mode, AF area, drive.
+            val keys = listOf("mode", "shutter", "iso", "aperture", "ev", "wb", "focus", "afarea", "drive")
             val items = keys.mapNotNull { key -> controls.find { it.key == key } }
             Column(
                 Modifier
@@ -335,22 +344,23 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                             .padding(horizontal = 4.dp, vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text(
-                            control.label,
-                            color = labelFg,
-                            fontSize = 11.sp,
-                            lineHeight = 13.sp,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.height(1.dp))
+                        // Pro-camera style: big value on top, small parameter name below.
                         Text(
                             repo.controlLabel(control),
                             color = if (!writable && !active) Color.White.copy(alpha = 0.42f) else chipFg,
-                            fontSize = 14.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false,
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            control.label,
+                            color = labelFg,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -537,60 +547,22 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                 )
             }
 
-            // AF + tools
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            // Tools (focus is triggered by tapping the viewfinder directly)
+            Box(
+                Modifier
+                    .size(58.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x22FFFFFF))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                    .clickable { showTools = true },
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    Modifier
-                        .size(58.dp)
-                        .graphicsLayer {
-                            scaleX = afScale
-                            scaleY = afScale
-                        }
-                        .clip(CircleShape)
-                        .background(if (afPressed) Color.White else Color(0x33FFFFFF))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                        .pointerInput(busy) {
-                            awaitEachGesture {
-                                if (busy) return@awaitEachGesture
-                                awaitFirstDown().also { it.consume() }
-                                afPressed = true
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                repo.afOn()
-                                try {
-                                    waitForUpOrCancellation()
-                                } finally {
-                                    afPressed = false
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        "AF",
-                        color = if (afPressed) Color.Black else Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Box(
-                    Modifier
-                        .size(58.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x22FFFFFF))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                        .clickable { showTools = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Rounded.Tune,
-                        contentDescription = "工具",
-                        tint = Color.White,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
+                Icon(
+                    Icons.Rounded.Tune,
+                    contentDescription = "工具",
+                    tint = Color.White,
+                    modifier = Modifier.size(23.dp),
+                )
             }
         }
     }
@@ -1265,14 +1237,30 @@ private fun LiveViewport(
                 val mark = focusMark
                 if (mark != null) {
                     androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                        val half = 10.dp.toPx()
-                        val stroke = 1.5.dp.toPx()
-                        drawRect(
-                            color = NikonYellow,
-                            topLeft = androidx.compose.ui.geometry.Offset(mark.x - half, mark.y - half),
-                            size = androidx.compose.ui.geometry.Size(half * 2, half * 2),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(stroke),
-                        )
+                        // Bigger camera-style focus brackets (56dp) instead of a tiny pin box.
+                        val half = 28.dp.toPx()
+                        val arm = 10.dp.toPx()
+                        val stroke = 2.5.dp.toPx()
+                        val cap = androidx.compose.ui.graphics.StrokeCap.Round
+                        val cx = mark.x
+                        val cy = mark.y
+                        fun seg(x1: Float, y1: Float, x2: Float, y2: Float) {
+                            drawLine(
+                                color = NikonYellow,
+                                start = androidx.compose.ui.geometry.Offset(x1, y1),
+                                end = androidx.compose.ui.geometry.Offset(x2, y2),
+                                strokeWidth = stroke,
+                                cap = cap,
+                            )
+                        }
+                        seg(cx - half, cy - half, cx - half + arm, cy - half)
+                        seg(cx - half, cy - half, cx - half, cy - half + arm)
+                        seg(cx + half, cy - half, cx + half - arm, cy - half)
+                        seg(cx + half, cy - half, cx + half, cy - half + arm)
+                        seg(cx - half, cy + half, cx - half + arm, cy + half)
+                        seg(cx - half, cy + half, cx - half, cy + half - arm)
+                        seg(cx + half, cy + half, cx + half - arm, cy + half)
+                        seg(cx + half, cy + half, cx + half, cy + half - arm)
                     }
                 }
             }

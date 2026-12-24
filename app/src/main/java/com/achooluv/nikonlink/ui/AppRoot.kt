@@ -119,6 +119,9 @@ fun AppRoot(repo: NikonLinkRepository) {
     val favoritesOnly by repo.settings.favoritesOnly.collectAsStateWithLifecycle()
     val cameraViewer by CameraViewerHost.request
     var lastCameraViewer by remember { mutableStateOf<CameraViewerRequest?>(null) }
+    val localViewer by LocalViewerHost.request
+    var lastLocalViewer by remember { mutableStateOf<LocalViewerRequest?>(null) }
+    LaunchedEffect(localViewer) { if (localViewer != null) lastLocalViewer = localViewer }
     LaunchedEffect(cameraViewer) { if (cameraViewer != null) lastCameraViewer = cameraViewer }
 
     // Turning Nikon Imaging Cloud off hides its tab and every filter entry point
@@ -137,6 +140,7 @@ fun AppRoot(repo: NikonLinkRepository) {
     BackHandler(enabled = tryOnRecipe != null) { tryOnRecipe = null }
     BackHandler(enabled = filterImage != null) { filterImage = null }
     BackHandler(enabled = cameraViewer != null) { CameraViewerHost.request.value = null }
+    BackHandler(enabled = localViewer != null) { LocalViewerHost.request.value = null }
 
     // Heartbeat interval is relaxed while the app is in the background.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -159,8 +163,13 @@ fun AppRoot(repo: NikonLinkRepository) {
         .collectAsStateWithLifecycle(initialValue = false)
     val connected by repo.state.map { it is ConnState.Connected }.distinctUntilChanged()
         .collectAsStateWithLifecycle(initialValue = false)
-    // Pause BLE auto-receive scanning while Wi-Fi is connected or bytes are moving.
-    LaunchedEffect(connected, transferring) { btCameraManager.setWifiHold(connected || transferring) }
+    // While Wi-Fi is connected or bytes are moving, keep the BLE radio completely quiet
+    // (auto-receive polling, scanning and geotag reconnects all pause).
+    LaunchedEffect(connected, transferring) {
+        val quiet = connected || transferring
+        btCameraManager.setWifiHold(quiet)
+        bleManager.setWifiQuiet(quiet)
+    }
 
     val activity = LocalContext.current as? Activity
     val keepAwake = transferring || (activeTab == RootTab.REMOTE && connected)
@@ -175,7 +184,46 @@ fun AppRoot(repo: NikonLinkRepository) {
     }
 
     val tabStates = rememberSaveableStateHolder()
-    Box(Modifier.fillMaxSize().background(Ink)) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Ink)
+            // Two-finger horizontal swipe anywhere switches to the previous / next tab.
+            .pointerInput(tabs) {
+                val threshold = 90.dp.toPx()
+                awaitPointerEventScope {
+                    var tracking = false
+                    var fired = false
+                    var startX = 0f
+                    while (true) {
+                        val event = awaitPointerEvent(
+                            androidx.compose.ui.input.pointer.PointerEventPass.Initial,
+                        )
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) {
+                            tracking = false
+                            fired = false
+                            continue
+                        }
+                        if (!tracking && pressed.size >= 2) {
+                            tracking = true
+                            fired = false
+                            startX = pressed.fold(0f) { acc, ch -> acc + ch.position.x } / pressed.size
+                        } else if (tracking && pressed.size >= 2 && !fired) {
+                            val x = pressed.fold(0f) { acc, ch -> acc + ch.position.x } / pressed.size
+                            val dx = x - startX
+                            if (kotlin.math.abs(dx) >= threshold) {
+                                fired = true
+                                val idx = tabs.indexOfFirst { it.key == tabKey }
+                                val next = if (dx < 0) tabs.getOrNull(idx + 1) else tabs.getOrNull(idx - 1)
+                                if (next != null) tabKey = next.key
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+            },
+    ) {
         Scaffold(
             containerColor = Ink,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -322,6 +370,17 @@ fun AppRoot(repo: NikonLinkRepository) {
         ) {
             lastCameraViewer?.let { req ->
                 CameraPhotoViewerContent(repo = repo, request = req, modifier = Modifier.fillMaxSize())
+            }
+        }
+
+        // Local-gallery photo viewer (same root-level hosting, bottom: rotate + 云创).
+        AnimatedVisibility(
+            visible = localViewer != null,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(140)),
+        ) {
+            lastLocalViewer?.let { req ->
+                LocalViewerContent(request = req, modifier = Modifier.fillMaxSize())
             }
         }
     }

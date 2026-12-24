@@ -190,13 +190,51 @@ internal fun decodeFullBitmap(context: Context, uri: Uri, maxDim: Int = 2560): B
 }
 
 @Composable
-fun LocalGallery(modifier: Modifier = Modifier, refreshKey: Int = 0) {
+fun LocalGallery(
+    modifier: Modifier = Modifier,
+    refreshKey: Int = 0,
+    onOpenFilter: (android.net.Uri) -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
     var photos by remember { mutableStateOf<List<LocalPhoto>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
-    var viewerIndex by remember { mutableStateOf<Int?>(null) }
+
+    fun openViewer(start: Int) {
+        LocalViewerHost.request.value = LocalViewerRequest(
+            photos = photos,
+            startIndex = start,
+            onClose = { LocalViewerHost.request.value = null },
+            onShare = { photo ->
+                runCatching {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "image/jpeg"
+                        putExtra(Intent.EXTRA_STREAM, photo.uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(send, "分享 ${photo.name}"))
+                }.onFailure { Toast.makeText(context, "分享失败：${it.message}", Toast.LENGTH_SHORT).show() }
+            },
+            onDelete = { photo ->
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching { context.contentResolver.delete(photo.uri, null, null) > 0 }.getOrDefault(false)
+                    }
+                    if (ok) {
+                        LocalViewerHost.request.value = null
+                        reload++
+                    } else {
+                        Toast.makeText(context, "删除失败（可能已被系统相册移除）", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onOpenFilter = { photo ->
+                LocalViewerHost.request.value = null
+                onOpenFilter(photo.uri)
+            },
+        )
+    }
 
     LaunchedEffect(refreshKey, reload) {
         photos = withContext(Dispatchers.IO) { queryNikonLinkPhotos(context) }
@@ -245,42 +283,12 @@ fun LocalGallery(modifier: Modifier = Modifier, refreshKey: Int = 0) {
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 itemsIndexed(photos, key = { _, photo -> photo.uri.toString() }) { index, photo ->
-                    LocalCell(photo = photo, onClick = { viewerIndex = index })
+                    LocalCell(photo = photo, onClick = { openViewer(index) })
                 }
             }
         }
     }
 
-    viewerIndex?.let { start ->
-        PhotoViewer(
-            photos = photos,
-            startIndex = start,
-            onClose = { viewerIndex = null },
-            onShare = { photo ->
-                runCatching {
-                    val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "image/jpeg"
-                        putExtra(Intent.EXTRA_STREAM, photo.uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(Intent.createChooser(send, "分享 ${photo.name}"))
-                }.onFailure { Toast.makeText(context, "分享失败：${it.message}", Toast.LENGTH_SHORT).show() }
-            },
-            onDelete = { photo ->
-                scope.launch {
-                    val ok = withContext(Dispatchers.IO) {
-                        runCatching { context.contentResolver.delete(photo.uri, null, null) > 0 }.getOrDefault(false)
-                    }
-                    if (ok) {
-                        viewerIndex = null
-                        reload++
-                    } else {
-                        Toast.makeText(context, "删除失败（可能已被系统相册移除）", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-        )
-    }
 }
 
 @Composable
@@ -312,132 +320,183 @@ private fun LocalCell(photo: LocalPhoto, onClick: () -> Unit) {
     }
 }
 
-/** Full-screen photo viewer: swipe left/right, pinch/double-tap zoom, full-res decode. */
+/** One request to show the local photo viewer (hosted at AppRoot so bottom chrome is never clipped). */
+internal data class LocalViewerRequest(
+    val photos: List<LocalPhoto>,
+    val startIndex: Int,
+    val onClose: () -> Unit,
+    val onShare: (LocalPhoto) -> Unit,
+    val onDelete: (LocalPhoto) -> Unit,
+    val onOpenFilter: (LocalPhoto) -> Unit,
+)
+
+internal object LocalViewerHost {
+    val request = mutableStateOf<LocalViewerRequest?>(null)
+}
+
+/** Full-screen local photo viewer: swipe, pinch/double-tap zoom, rotate, share, delete, 云创. */
 @Composable
-internal fun PhotoViewer(
-    photos: List<LocalPhoto>,
-    startIndex: Int,
-    onClose: () -> Unit,
-    onShare: (LocalPhoto) -> Unit,
-    onDelete: (LocalPhoto) -> Unit,
+internal fun LocalViewerContent(
+    request: LocalViewerRequest,
+    modifier: Modifier = Modifier,
 ) {
+    val photos = request.photos
     val context = LocalContext.current
     val pagerState = rememberPagerState(
-        initialPage = startIndex.coerceIn(0, (photos.size - 1).coerceAtLeast(0)),
+        initialPage = request.startIndex.coerceIn(0, (photos.size - 1).coerceAtLeast(0)),
         pageCount = { photos.size },
     )
     var chrome by remember { mutableStateOf(true) }
     var rotations by remember { mutableStateOf(mapOf<String, Int>()) }
     val current = photos.getOrNull(pagerState.currentPage)
 
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize(),
-                beyondViewportPageCount = 1,
-                pageSpacing = 0.dp,
-            ) { page ->
-                val photo = photos[page]
-                val base by produceState<Bitmap?>(initialValue = null, photo.uri) {
-                    value = withContext(Dispatchers.IO) { decodeFullBitmap(context, photo.uri) }
+    Box(modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize(),
+            beyondViewportPageCount = 1,
+            pageSpacing = 0.dp,
+        ) { page ->
+            val photo = photos.getOrNull(page) ?: return@HorizontalPager
+            val base by produceState<Bitmap?>(initialValue = null, photo.uri) {
+                value = withContext(Dispatchers.IO) { decodeFullBitmap(context, photo.uri) }
+            }
+            val rotation = rotations[photo.uri.toString()] ?: 0
+            val bitmap by produceState<Bitmap?>(initialValue = null, base, rotation) {
+                val src = base
+                value = when {
+                    src == null -> null
+                    rotation % 4 == 0 -> src
+                    else -> withContext(Dispatchers.IO) { rotateBitmap(src, rotation) }
                 }
-                val rotation = rotations[photo.uri.toString()] ?: 0
-                val bitmap by produceState<Bitmap?>(initialValue = null, base, rotation) {
-                    val src = base
-                    value = when {
-                        src == null -> null
-                        rotation % 4 == 0 -> src
-                        else -> withContext(Dispatchers.IO) { rotateBitmap(src, rotation) }
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { chrome = !chrome })
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = bitmap
+                if (bmp != null) {
+                    ZoomableImage(bitmap = bmp, modifier = Modifier.fillMaxSize())
+                } else {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                }
+            }
+        }
+
+        // Top chrome: close + name / position / size + share / delete.
+        AnimatedVisibility(
+            visible = chrome,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0xE6000000), Color(0x00000000))))
+                    .statusBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = request.onClose) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                }
+                Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                    Text(
+                        current?.name ?: "",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    val counter = if (photos.isEmpty()) "0 / 0" else "${pagerState.currentPage + 1} / ${photos.size}"
+                    val detail = current?.let {
+                        "$counter · ${it.size / 1024} KB · " +
+                            SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(it.dateAdded))
+                    } ?: counter
+                    Text(detail, color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, maxLines = 1)
+                }
+                current?.let { photo ->
+                    IconButton(onClick = { request.onShare(photo) }) {
+                        Icon(Icons.Rounded.Share, contentDescription = "分享", tint = Color.White)
                     }
-                }
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures(onTap = { chrome = !chrome })
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val bmp = bitmap
-                    if (bmp != null) {
-                        ZoomableImage(bitmap = bmp, modifier = Modifier.fillMaxSize())
-                    } else {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                    IconButton(onClick = { request.onDelete(photo) }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "删除", tint = Ember)
                     }
                 }
             }
+        }
 
-            // Top chrome bar
-            AnimatedVisibility(
-                visible = chrome,
-                enter = fadeIn() + slideInVertically { -it },
-                exit = fadeOut() + slideOutVertically { -it },
-                modifier = Modifier.align(Alignment.TopCenter),
-            ) {
+        // Bottom action bar: rotate + jump into Nikon Imaging Cloud filters.
+        AnimatedVisibility(
+            visible = chrome && current != null,
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            val photo = current
+            if (photo != null) {
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .background(
-                            Brush.verticalGradient(listOf(Color(0xE6000000), Color(0x00000000))),
+                            Brush.verticalGradient(listOf(Color(0x00000000), Color(0xCC000000), Color(0xF2000000))),
                         )
-                        .statusBarsPadding()
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, top = 30.dp, bottom = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
-                    }
-                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                        Text(
-                            current?.name ?: "",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color(0x38FFFFFF))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
+                            .clickable {
+                                val key = photo.uri.toString()
+                                rotations = rotations + (key to (((rotations[key] ?: 0) + 1) % 4))
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.RotateRight,
+                            contentDescription = "旋转",
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp),
                         )
-                        Spacer(Modifier.height(2.dp))
-                        val counter = if (photos.isEmpty()) "0 / 0" else "${pagerState.currentPage + 1} / ${photos.size}"
-                        val detail = current?.let {
-                            "$counter · ${it.size / 1024} KB · " +
-                                SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(it.dateAdded))
-                        } ?: counter
-                        Text(detail, color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, maxLines = 1)
                     }
-                    current?.let { photo ->
-                        IconButton(onClick = {
-                            val key = photo.uri.toString()
-                            rotations = rotations + (key to (((rotations[key] ?: 0) + 1) % 4))
-                        }) {
-                            Icon(Icons.Rounded.RotateRight, contentDescription = "旋转", tint = Color.White)
-                        }
-                        IconButton(onClick = { onShare(photo) }) {
-                            Icon(Icons.Rounded.Share, contentDescription = "分享", tint = Color.White)
-                        }
-                        IconButton(onClick = { onDelete(photo) }) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "删除", tint = Ember)
-                        }
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color(0x38FFFFFF))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
+                            .clickable { request.onOpenFilter(photo) },
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Palette,
+                            contentDescription = null,
+                            tint = NikonYellow,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("云创", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
             }
-
-            Text(
-                "双指缩放 · 左右滑动切换",
-                color = Color.White.copy(alpha = if (chrome) 0.55f else 0f),
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 16.dp),
-            )
         }
     }
 }
-
 @Composable
 internal fun ZoomableImage(bitmap: Bitmap, modifier: Modifier = Modifier) {
     var scale by remember(bitmap) { mutableFloatStateOf(1f) }

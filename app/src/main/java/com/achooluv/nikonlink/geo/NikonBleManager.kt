@@ -118,6 +118,7 @@ class NikonBleManager private constructor(private val app: Context) {
     private var reconnectJob: Job? = null
     private var pairingJob: Job? = null
     private var locationRegistered = false
+    @Volatile private var wifiQuiet = false
     private var locationManager: LocationManager? = null
     private var locationListenerRef: LocationListener? = null
     private var gnssCallback: GnssStatus.Callback? = null
@@ -224,9 +225,24 @@ class NikonBleManager private constructor(private val app: Context) {
         }
     }
 
+    /** While Wi-Fi is connected/transferring, keep the BLE radio completely quiet. */
+    fun setWifiQuiet(quiet: Boolean) {
+        if (wifiQuiet == quiet) return
+        wifiQuiet = quiet
+        if (quiet) {
+            reconnectJob?.cancel()
+            reconnectJob = null
+            stopLocationUpdates()
+            closeActiveSession()
+            _state.update { it.copy(phase = BlePhase.Idle, message = "Wi-Fi 传输优先，蓝牙暂挂") }
+        } else if (prefs.getBoolean(KEY_ENABLED, false) && _state.value.serviceActive) {
+            if (reconnectJob?.isActive != true) reconnectJob = scope.launch { connectSavedWithRetry(singleShot = false) }
+        }
+    }
+
     /** Reconnects the saved camera over BLE (used manually from the UI). */
     fun reconnectNow() {
-        if (reconnectJob?.isActive == true) return
+        if (reconnectJob?.isActive == true || wifiQuiet) return
         reconnectJob = scope.launch { connectSavedWithRetry(singleShot = true, force = true) }
     }
 
@@ -300,6 +316,7 @@ class NikonBleManager private constructor(private val app: Context) {
 
     /** Makes sure the saved camera has a live authenticated BLE session (connecting if needed). */
     suspend fun ensureBleSession(timeoutMs: Long = 12_000L): Boolean {
+        if (wifiQuiet) return false
         if (activeSession?.isOpen == true && _state.value.phase == BlePhase.Ready) return true
         val deadline = System.currentTimeMillis() + timeoutMs
         while (activeSession?.isOpen != true && reconnectJob?.isActive == true &&
@@ -393,6 +410,7 @@ class NikonBleManager private constructor(private val app: Context) {
     internal fun onServiceStarted() {
         _state.update { it.copy(serviceActive = true, enabled = prefs.getBoolean(KEY_ENABLED, false)) }
         if (!prefs.getBoolean(KEY_ENABLED, false)) return
+        if (wifiQuiet) return
         startLocationUpdates()
         if (activeSession?.isOpen == true) {
             _state.update { it.copy(phase = BlePhase.Ready) }
@@ -748,6 +766,10 @@ class NikonBleManager private constructor(private val app: Context) {
         val controllerName = prefs.getString(KEY_CONTROLLER, null) ?: controllerName()
         var attempt = 0
         while (force || prefs.getBoolean(KEY_ENABLED, false)) {
+            if (wifiQuiet) {
+                delay(1500)
+                continue
+            }
             val phase = _state.value.phase
             if (phase == BlePhase.Pairing || phase == BlePhase.Bonding) return
             attempt++
@@ -896,7 +918,7 @@ class NikonBleManager private constructor(private val app: Context) {
         Diagnostics.log("BLE 连接断开：$reason")
         closeActiveSession()
         _state.update { it.copy(phase = BlePhase.Error, message = reason) }
-        if (_state.value.enabled && reconnectJob?.isActive != true) {
+        if (_state.value.enabled && !wifiQuiet && reconnectJob?.isActive != true) {
             reconnectJob = scope.launch { connectSavedWithRetry(singleShot = false) }
         }
     }

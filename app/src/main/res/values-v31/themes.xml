@@ -5,10 +5,10 @@
         <item name="android:statusBarColor">#000000</item>
         <item name="android:navigationBarColor">#000000</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowSplashScreenBackground">#0B0C0D</item>
+        <item name="android:windowSplashScreenBackground">#161616</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
         <!-- Match the icon's own flat yellow so the Android 12 splash backdrop
              never shows as a lighter ring around the rounded icon. -->
-        <item name="android:windowSplashScreenIconBackgroundColor">#0B0C0D</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#161616</item>
     </style>
 </resources>
