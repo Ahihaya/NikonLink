@@ -199,7 +199,7 @@ fun GeoTagPanel() {
                     if (state.connected) {
                         OutlinedButton(
                             onClick = { manager.disconnect() },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = endfieldCut(7.dp),
                             modifier = Modifier.weight(1f),
                         ) {
                             Text("断开当前连接", color = Paper, fontSize = 12.sp)
@@ -208,7 +208,7 @@ fun GeoTagPanel() {
                         Button(
                             onClick = { withPermissions(GeoPending.Enable) },
                             enabled = !state.busy,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = endfieldCut(7.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = NikonYellow,
                                 contentColor = Color(0xFF161200),

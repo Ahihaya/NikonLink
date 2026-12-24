@@ -102,7 +102,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
     private val prefs = app.getSharedPreferences("nikonlink_bt_link", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(
-        BtCameraState(autoReceive = prefs.getBoolean(KEY_AUTO_RECEIVE, false)),
+        BtCameraState(autoReceive = prefs.getBoolean(KEY_AUTO_RECEIVE, true)),
     )
     val state: StateFlow<BtCameraState> = _state.asStateFlow()
 

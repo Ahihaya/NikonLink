@@ -1,15 +1,17 @@
 package com.achooluv.nikonlink.ui
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,72 +23,144 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryFull
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.achooluv.nikonlink.ConnState
 import com.achooluv.nikonlink.NikonLinkRepository
 import com.achooluv.nikonlink.camera.formatBytes
 import com.achooluv.nikonlink.data.ConnectMode
 import com.achooluv.nikonlink.data.SettingsStore
+import com.achooluv.nikonlink.geo.BleCamera
+import com.achooluv.nikonlink.geo.BlePhase
+import com.achooluv.nikonlink.geo.BluetoothCameraManager
+import com.achooluv.nikonlink.geo.NikonBleManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Connection methods unified behind the single central dial. */
+private enum class LinkMode(val label: String, val english: String) {
+    BT("蓝牙", "BT"),
+    AP("热点", "WIFI AP"),
+    STA("同网", "WIFI STA"),
+}
+
+private sealed interface ConnectPending {
+    data object Scan : ConnectPending
+    data class Pair(val camera: BleCamera) : ConnectPending
+}
 
 @Composable
 fun ConnectScreen(
     repo: NikonLinkRepository,
     onRemote: () -> Unit,
     onOpenConnectionMethod: () -> Unit,
-    onOpenBluetooth: () -> Unit,
 ) {
+    val context = LocalContext.current
     val state by repo.state.collectAsStateWithLifecycle()
     val identity by repo.identity.collectAsStateWithLifecycle()
     val profile by repo.profile.collectAsStateWithLifecycle()
     val settings = repo.settings
     val chunkSize by settings.chunkSize.collectAsStateWithLifecycle()
     val extras by repo.extras.collectAsStateWithLifecycle()
-    val mode by settings.mode.collectAsStateWithLifecycle()
+    val reposMode by settings.mode.collectAsStateWithLifecycle()
 
-    var manualDialog by remember { mutableStateOf(false) }
+    val ble = remember { NikonBleManager.get(context) }
+    val bt = remember { BluetoothCameraManager.get(context) }
+    val bleState by ble.state.collectAsStateWithLifecycle()
+    val btState by bt.state.collectAsStateWithLifecycle()
+
     val connected = state is ConnState.Connected
-    val busy = state is ConnState.Connecting || state is ConnState.Reconnecting
-    val context = LocalContext.current
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val wifiBusy = state is ConnState.Connecting || state is ConnState.Reconnecting
+    val initialMode = remember {
+        when {
+            bleState.saved -> LinkMode.BT
+            reposMode == ConnectMode.STA -> LinkMode.STA
+            else -> LinkMode.AP
+        }
+    }
+    var linkMode by remember { mutableStateOf(initialMode) }
+    var manualDialog by remember { mutableStateOf(false) }
+    var showPairing by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<ConnectPending?>(null) }
+
+    val blePermissions = remember {
+        buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_SCAN)
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+    val enableBtLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { res -> if (res.resultCode == android.app.Activity.RESULT_OK) ble.startScan() }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        val granted = blePermissions.all {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+        val action = pending
+        pending = null
+        if (granted && action != null) runConnectAction(context, ble, action)
+    }
+    fun withPermissions(action: ConnectPending) {
+        val missing = blePermissions.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) runConnectAction(context, ble, action)
+        else {
+            pending = action
+            permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    // Bluetooth is passive receive only: once a camera is paired, keep the receiver armed.
+    LaunchedEffect(linkMode, bleState.saved) {
+        if (linkMode == LinkMode.BT && bleState.saved && !btState.autoReceive) {
+            bt.setAutoReceive(true)
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Spacer(Modifier.height(6.dp))
@@ -96,303 +170,735 @@ fun ConnectScreen(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 120.dp),
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(20.dp))
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            StatusEmblem(state = state, onRemote = onRemote)
-        }
+            Spacer(Modifier.height(10.dp))
 
-        Spacer(Modifier.height(if (connected) 18.dp else 26.dp))
-        if (!connected) {
-            Text(
-                statusTitle(state),
-                modifier = Modifier.fillMaxWidth(),
-                color = if (state is ConnState.Error) Ember else Paper,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
+            // One central console dial for every connection mode.
+            val dial = dialInfo(linkMode, state, bleState, btState, reposMode)
+            ConnectDial(
+                mode = linkMode,
+                info = dial,
+                clickable = linkMode != LinkMode.BT && (connected || dial.clickToRemote),
+                onClick = onRemote,
             )
-            if (statusSubtitle(state, mode).isNotBlank()) Spacer(Modifier.height(6.dp))
-        }
-        if (statusSubtitle(state, mode).isNotBlank()) {
-            Text(
-                statusSubtitle(state, mode),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 36.dp),
-                color = if (state is ConnState.Error) Ember.copy(alpha = 0.85f) else NikonLinkTheme.colors.dim,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                textAlign = TextAlign.Center,
-            )
-        }
 
-        Spacer(Modifier.height(10.dp))
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Text(
-                "连接方式查看",
-                color = NikonYellow,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenConnectionMethod)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            )
-        }
+            Spacer(Modifier.height(16.dp))
+            LinkModeSelector(selected = linkMode, onChange = { linkMode = it })
+            Spacer(Modifier.height(14.dp))
 
-        Spacer(Modifier.height(16.dp))
-        Column(Modifier.padding(horizontal = 20.dp)) {
-            if (connected) {
-                // Hand-rolled so the label sits dead-centre while the hint lives in
-                // the strip between it and the bottom edge (Button content is centred
-                // as a block, which caused the two lines to overlap).
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(NikonYellow)
-                        .clickable { repo.disconnect() },
-                ) {
-                    // Label sits dead-centre in the button; the hint is centred in the
-                    // strip between the label's bottom edge and the button's bottom.
-                    Layout(
-                        content = {
-                            Text(
-                                "断开连接",
-                                style = androidx.compose.ui.text.TextStyle(
-                                    color = Color(0xFF161200),
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-                                ),
-                            )
-                            Text(
-                                "断开后可切换模式",
-                                style = androidx.compose.ui.text.TextStyle(
-                                    color = Color(0xFF161200).copy(alpha = 0.62f),
-                                    fontSize = 9.sp,
-                                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-                                ),
-                            )
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    ) { measurables, constraints ->
-                        val width = constraints.maxWidth
-                        val height = constraints.maxHeight
-                        val label = measurables[0].measure(Constraints(maxWidth = width))
-                        val hint = measurables[1].measure(Constraints(maxWidth = width))
-                        layout(width, height) {
-                            val labelTop = (height - label.height) / 2
-                            label.place((width - label.width) / 2, labelTop)
-                            val stripTop = labelTop + label.height
-                            // 1.5dp lift: CJK glyph ink sits slightly below its line box.
-                            val hintTop = stripTop + ((height - stripTop) - hint.height) / 2 - 1.5.dp.roundToPx()
-                            hint.place((width - hint.width) / 2, hintTop)
-                        }
-                    }
-                }
-            } else {
-                Button(
-                    onClick = {
-                        when {
-                            busy -> repo.cancelConnect()
-                            mode == ConnectMode.STA -> repo.connect(mode = mode)
-                            // AP mode always tries the current Wi-Fi first. A
-                            // camera hotspot can have a custom SSID (not just
-                            // NIKON_...), so the presence of a saved SSID is not
-                            // a reliable precondition. Manual details remain
-                            // available through the 「手动 SSID」 button.
-                            else -> repo.connect(mode = mode)
+            if (linkMode == LinkMode.BT) {
+                BluetoothSection(
+                    bleState = bleState,
+                    btState = btState,
+                    showPairing = showPairing,
+                    onTogglePairing = {
+                        showPairing = !showPairing
+                        if (showPairing) {
+                            val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
+                            if (adapter != null && !adapter.isEnabled) {
+                                runCatching { enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
+                            } else withPermissions(ConnectPending.Scan)
+                        } else ble.stopScan()
+                    },
+                    onPair = { camera -> withPermissions(ConnectPending.Pair(camera)) },
+                    onRetry = { ble.reconnectNow() },
+                    onShare = { uri, name ->
+                        runCatching {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "image/jpeg"
+                                putExtra(Intent.EXTRA_STREAM, android.net.Uri.parse(uri))
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(send, "分享 $name"))
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().height(54.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    enabled = true,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (busy) NikonLinkTheme.colors.card else NikonYellow,
-                        contentColor = if (busy) Paper else Color(0xFF161200),
-                        disabledContainerColor = NikonYellowDim,
-                        disabledContentColor = PaperDim,
-                    ),
-                ) {
-                    Text(
-                        when {
-                            state is ConnState.Reconnecting -> "停止重连"
-                            state is ConnState.Connecting -> "取消连接"
-                            mode == ConnectMode.STA -> "扫描并连接"
-                            else -> "连接相机"
-                        },
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                )
+            } else {
+                val wifiMode = if (linkMode == LinkMode.STA) ConnectMode.STA else ConnectMode.AP
+                LaunchedEffect(linkMode) {
+                    if (settings.mode.value != wifiMode) settings.setMode(wifiMode)
                 }
-            }
-
-            if (!connected) {
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = { manualDialog = true },
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, NikonLinkTheme.colors.line),
-                ) {
-                    Text(
-                        if (mode == ConnectMode.STA) "手动 IP" else "手动 SSID",
-                        color = Paper,
-                        fontSize = 13.sp,
-                    )
-                }
-            }
-
-            if (state is ConnState.Error) {
-                Spacer(Modifier.height(10.dp))
-                // Recovery is handled by the 手动 IP / 手动 SSID button above;
-                // this row only copies diagnostics.
-                OutlinedButton(
-                    onClick = {
-                        clipboard.setText(
-                            androidx.compose.ui.text.AnnotatedString(
+                WifiSection(
+                    repo = repo,
+                    mode = wifiMode,
+                    state = state,
+                    connected = connected,
+                    wifiBusy = wifiBusy,
+                    identity = identity,
+                    profile = profile,
+                    extras = extras,
+                    chunkSize = chunkSize,
+                    onRemote = onRemote,
+                    onManual = { manualDialog = true },
+                    onCopyDiagnostics = {
+                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(
+                            android.content.ClipData.newPlainText(
+                                "NikonLink diagnostics",
                                 com.achooluv.nikonlink.Diagnostics.dump(context),
                             ),
                         )
-                        android.widget.Toast.makeText(context, "诊断信息已复制", android.widget.Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "诊断信息已复制", Toast.LENGTH_SHORT).show()
                     },
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, NikonLinkTheme.colors.line),
-                ) {
-                    Text("复制诊断信息", color = Paper, fontSize = 12.sp)
-                }
+                )
             }
 
-            Spacer(Modifier.height(22.dp))
-
-            if (connected && identity != null) {
-                val id = identity!!
-                NikonCard {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column {
-                            Caption("已连接相机")
-                            Spacer(Modifier.height(4.dp))
-                            Text(id.model, color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.BatteryFull,
-                                contentDescription = null,
-                                tint = if ((id.battery ?: 100) > 20) Mint else Ember,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.size(6.dp))
-                            Text(
-                                id.battery?.let { "$it%" } ?: "—",
-                                color = if ((id.battery ?: 100) > 20) Mint else Ember,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    HorizontalDivider(color = NikonLinkTheme.colors.line)
-                    Spacer(Modifier.height(14.dp))
-                    InfoRow("固件", id.firmware.ifBlank { "—" })
-                    InfoRow("序列号", serialLabel(id.serial))
-                    extras?.lens?.let { InfoRow("镜头", it) }
-                    extras?.exposure?.let { InfoRow("光圈/焦距", it) }
-                    extras?.shutterCount?.let { InfoRow("快门数", "%,d".format(it)) }
-                    InfoRow("传输分块", SettingsStore.chunkLabel(chunkSize))
-                    InfoRow(
-                        "断点续传",
-                        if (profile?.supportsPartialObject == true) "支持" else "相机不支持",
-                    )
-                    val free = id.storageFree
-                    if (free != null) {
-                        InfoRow(
-                            "存储卡剩余",
-                            buildString {
-                                append(formatBytes(free))
-                                id.storageTotal?.let { append(" / ").append(formatBytes(it)) }
-                            },
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-            } else if (!connected) {
-                val bleManager = remember { com.achooluv.nikonlink.geo.NikonBleManager.get(context) }
-                val bleSt by bleManager.state.collectAsStateWithLifecycle()
-                val btSt by remember { com.achooluv.nikonlink.geo.BluetoothCameraManager.get(context) }.state
-                    .collectAsStateWithLifecycle()
-                val btSummary = when {
-                    btSt.autoReceive && !btSt.busy -> "蓝牙自动接收已开启 · 拍照后自动接收 2MP 压缩 JPG（无需 Wi-Fi）"
-                    btSt.busy -> btSt.message.ifBlank { "正在通过蓝牙接收照片…" }
-                    btSt.ready -> "已连接 ${btSt.model ?: "相机"} · 可遥控拍照并下载压缩 JPG"
-                    bleSt.connected -> "BLE 已连接 ${bleSt.savedName ?: "相机"} · 点进可开启蓝牙 PTP 下载压缩 JPG"
-                    bleSt.saved -> "已配对 ${bleSt.savedName ?: "相机"} · 点进连接（BLE 常连 + 经典蓝牙传图）"
-                    else -> "无需 Wi-Fi：BLE 常连相机，拍完下载 2MP 压缩 JPG 并分享"
-                }
-                NikonCard(modifier = Modifier.clickable(onClick = onOpenBluetooth)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("蓝牙连接", color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Spacer(Modifier.size(8.dp))
-                                Box(
-                                    Modifier
-                                        .size(8.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(
-                                            when {
-                                                btSt.ready || bleSt.connected -> Mint
-                                                bleSt.saved -> NikonYellow
-                                                else -> PaperDim.copy(alpha = 0.5f)
-                                            },
-                                        ),
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(btSummary, color = PaperDim, fontSize = 11.sp, lineHeight = 16.sp)
-                        }
-                        Spacer(Modifier.size(10.dp))
-                        Text("进入", color = NikonYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
+            Spacer(Modifier.height(18.dp))
+            Text(
+                "// 连接方式查看",
+                color = PaperDim,
+                fontFamily = SairaFont,
+                fontSize = 11.sp,
+                letterSpacing = 0.6.sp,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier
+                    .clip(RectangleShape)
+                    .clickable(onClick = onOpenConnectionMethod)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
         }
     }
 
     if (manualDialog) {
         ManualConnectDialog(
-            mode = mode,
+            mode = reposMode,
             initialSsid = settings.lastSsid,
             initialPass = settings.lastPassphrase,
-            // AP mode discovers the body automatically. Keeping a stale or
-            // default IP here used to bypass discovery and cause a timeout.
-            initialHost = if (mode == ConnectMode.STA) settings.hostFor(mode) else "",
+            initialHost = if (reposMode == ConnectMode.STA) settings.hostFor(reposMode) else "",
             onDismiss = { manualDialog = false },
             onConnect = { ssid, pass, host ->
                 manualDialog = false
-                repo.connect(ssid = ssid, passphrase = pass, host = host, mode = mode)
+                repo.connect(ssid = ssid, passphrase = pass, host = host, mode = reposMode)
             },
         )
     }
 }
 
+private fun runConnectAction(context: android.content.Context, ble: NikonBleManager, action: ConnectPending) {
+    when (action) {
+        ConnectPending.Scan -> ble.startScan()
+        is ConnectPending.Pair -> ble.pairNew(action.camera)
+    }
+}
+
+// ------------------------------------------------------------------ dial
+
+private data class DialInfo(
+    val eyebrow: String,
+    val title: String,
+    val subtitle: String,
+    val progress: Float,
+    val active: Boolean,
+    val error: Boolean,
+    val clickToRemote: Boolean = false,
+)
+
+private fun dialInfo(
+    linkMode: LinkMode,
+    state: ConnState,
+    bleState: com.achooluv.nikonlink.geo.GeoBleState,
+    btState: com.achooluv.nikonlink.geo.BtCameraState,
+    reposMode: ConnectMode,
+): DialInfo = when (linkMode) {
+    LinkMode.BT -> when {
+        btState.sppConnected || btState.busy && bleState.saved -> DialInfo(
+            eyebrow = "// BT RECEIVE",
+            title = "正在接收",
+            subtitle = btState.message.ifBlank { "相机正在通过经典蓝牙发送压缩 JPG…" },
+            progress = 0.9f,
+            active = true,
+            error = false,
+        )
+        !bleState.saved -> DialInfo(
+            eyebrow = "// BLUETOOTH",
+            title = if (bleState.phase == BlePhase.Scanning) "扫描中" else "未配对",
+            subtitle = when (bleState.phase) {
+                BlePhase.Scanning -> "正在寻找处于配对模式的相机…"
+                BlePhase.Error -> bleState.message.ifBlank { "配对未完成" }
+                else -> "配对后自动接收相机推送的 2MP JPG"
+            },
+            progress = if (bleState.phase == BlePhase.Scanning) 0.5f else 0f,
+            active = bleState.phase == BlePhase.Scanning,
+            error = bleState.phase == BlePhase.Error,
+        )
+        bleState.phase == BlePhase.Pairing || bleState.phase == BlePhase.Bonding -> DialInfo(
+            eyebrow = "// BLUETOOTH",
+            title = if (bleState.phase == BlePhase.Bonding) "等待确认" else "配对中",
+            subtitle = bleState.message.ifBlank { "请按相机与手机屏幕提示确认配对码" },
+            progress = 0.6f,
+            active = true,
+            error = false,
+        )
+        bleState.phase == BlePhase.Error -> DialInfo(
+            eyebrow = "// BT STANDBY",
+            title = "待命中",
+            subtitle = bleState.message.ifBlank { "蓝牙接收会自动重试" },
+            progress = 0.35f,
+            active = true,
+            error = false,
+        )
+        else -> DialInfo(
+            eyebrow = "// BT STANDBY",
+            title = "待命中",
+            subtitle = (bleState.savedName ?: "相机") + " · 自动接收压缩 JPG",
+            progress = 0.35f,
+            active = true,
+            error = false,
+        )
+    }
+    LinkMode.AP, LinkMode.STA -> when (state) {
+        is ConnState.Idle -> DialInfo(
+            eyebrow = if (reposMode == ConnectMode.STA) "// WIFI STA" else "// WIFI AP",
+            title = "未连接",
+            subtitle = if (reposMode == ConnectMode.STA) "相机与手机同一路由器" else "连接相机 Wi-Fi 热点",
+            progress = 0f,
+            active = false,
+            error = false,
+        )
+        is ConnState.Connecting -> DialInfo(
+            eyebrow = if (reposMode == ConnectMode.STA) "// WIFI STA" else "// WIFI AP",
+            title = "连接中",
+            subtitle = state.step,
+            progress = 0.55f,
+            active = true,
+            error = false,
+        )
+        is ConnState.Connected -> DialInfo(
+            eyebrow = "// WIFI LINKED",
+            title = state.model,
+            subtitle = "轻触圆盘进入遥控拍摄",
+            progress = 1f,
+            active = true,
+            error = false,
+            clickToRemote = true,
+        )
+        is ConnState.Reconnecting -> DialInfo(
+            eyebrow = "// WIFI LINK",
+            title = "恢复中",
+            subtitle = "第 ${state.attempt} 次重试，${state.waitSeconds} 秒后开始",
+            progress = 0.4f,
+            active = true,
+            error = false,
+        )
+        is ConnState.Error -> DialInfo(
+            eyebrow = "// WIFI LINK",
+            title = "连接失败",
+            subtitle = state.message,
+            progress = 0f,
+            active = false,
+            error = true,
+        )
+    }
+}
+
 @Composable
-private fun InfoRow(label: String, value: String) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 5.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+private fun ConnectDial(
+    mode: LinkMode,
+    info: DialInfo,
+    clickable: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(236.dp)
+            .clip(RectangleShape)
+            .clickable(enabled = clickable, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = NikonLinkTheme.colors.dim, fontSize = 12.sp)
-        Mono(value, color = Paper, size = 12)
+        Canvas(Modifier.fillMaxSize()) {
+            val c = Offset(size.width / 2f, size.height / 2f)
+            val outer = size.minDimension / 2f - 5.dp.toPx()
+            val inner = outer - 22.dp.toPx()
+            drawCircle(color = InkLine, radius = outer, style = Stroke(1.dp.toPx()))
+            drawCircle(color = InkLine, radius = inner, style = Stroke(1.dp.toPx()))
+            // Dial ticks: 60 marks, every 5th longer; active arc takes the accent fill.
+            for (i in 0 until 60) {
+                val angle = Math.toRadians(i * 6.0 - 90.0)
+                val long = i % 5 == 0
+                val r1 = outer + 5.dp.toPx()
+                val r2 = outer + if (long) 12.dp.toPx() else 8.dp.toPx()
+                val cos = kotlin.math.cos(angle).toFloat()
+                val sin = kotlin.math.sin(angle).toFloat()
+                val filled = info.active && i < (info.progress * 60f).toInt() && i % 2 == 0
+                drawLine(
+                    color = if (filled) NikonYellow else InkLine,
+                    start = Offset(c.x + cos * r1, c.y + sin * r1),
+                    end = Offset(c.x + cos * r2, c.y + sin * r2),
+                    strokeWidth = if (long) 2.dp.toPx() else 1.dp.toPx(),
+                )
+            }
+            if (info.active) {
+                drawArc(
+                    color = NikonYellow,
+                    startAngle = -90f,
+                    sweepAngle = 360f * info.progress.coerceIn(0.08f, 1f),
+                    useCenter = false,
+                    topLeft = Offset(c.x - inner + 9.dp.toPx(), c.y - inner + 9.dp.toPx()),
+                    size = Size((inner - 9.dp.toPx()) * 2f, (inner - 9.dp.toPx()) * 2f),
+                    style = Stroke(3.dp.toPx()),
+                )
+            }
+            // Solid edge blocks (industrial dial markers, no glow).
+            drawRect(
+                color = if (info.active) NikonYellow else InkLine,
+                topLeft = Offset(c.x - 5.dp.toPx(), c.y - outer - 15.dp.toPx()),
+                size = Size(10.dp.toPx(), 4.dp.toPx()),
+            )
+            drawRect(
+                color = InkLine,
+                topLeft = Offset(c.x - 5.dp.toPx(), c.y + outer + 11.dp.toPx()),
+                size = Size(10.dp.toPx(), 4.dp.toPx()),
+            )
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 48.dp)) {
+            Eyebrow(info.eyebrow, color = if (info.active) NikonYellow else PaperDim)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                info.title,
+                color = if (info.error) Ember else Paper,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                info.subtitle,
+                color = PaperDim,
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+            )
+            if (info.clickToRemote) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "OPEN REMOTE →",
+                    color = NikonYellow,
+                    fontFamily = SairaFont,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.2.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkModeSelector(selected: LinkMode, onChange: (LinkMode) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .background(Ink, RectangleShape)
+            .border(1.dp, InkLine),
+    ) {
+        LinkMode.entries.forEach { option ->
+            val active = option == selected
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .background(if (active) Paper else Color.Transparent)
+                    .clickable { onChange(option) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    option.label,
+                    color = if (active) Ink else PaperDim,
+                    fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Bluetooth (passive receive only)
+
+@Composable
+private fun BluetoothSection(
+    bleState: com.achooluv.nikonlink.geo.GeoBleState,
+    btState: com.achooluv.nikonlink.geo.BtCameraState,
+    showPairing: Boolean,
+    onTogglePairing: () -> Unit,
+    onPair: (BleCamera) -> Unit,
+    onRetry: () -> Unit,
+    onShare: (String, String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        if (!bleState.saved) {
+            EndfieldPrimaryButton(
+                text = if (bleState.phase == BlePhase.Scanning) "停止扫描" else "扫描并配对相机",
+                enabled = !bleState.busy || bleState.phase == BlePhase.Scanning,
+                onClick = onTogglePairing,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "相机进入「连接至智能设备 → 配对（蓝牙）→ 开始配对」后扫描；配对完成后无需其他设置，相机会把标记的照片自动推到手机。",
+                color = PaperDim,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+            )
+        } else {
+            // Paired: automatic listener, no controls beyond re-pair and retry on error.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Caption("BLUETOOTH CAMERA")
+                    Spacer(Modifier.height(2.dp))
+                    Text(bleState.savedName ?: "相机", color = Paper, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    if (btState.autoReceive) "AUTO · ON" else "AUTO · OFF",
+                    color = if (btState.autoReceive) NikonYellow else PaperDim,
+                    fontFamily = SairaFont,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (btState.sppConnected) btState.message.ifBlank { "正在通过经典蓝牙接收压缩 JPG…" }
+                else "在相机上标记要发送的照片（自动/手动选择发送，或关机时上传），App 会自动通过蓝牙收到 2MP JPG。",
+                color = if (btState.sppConnected) NikonYellow else PaperDim,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+            )
+            if (bleState.pairingCode != null) {
+                PairingCodeBlock(bleState.pairingCode, bleState.message)
+            } else if (bleState.phase == BlePhase.Error && bleState.message.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(bleState.message, color = Paper, fontSize = 11.sp, lineHeight = 16.sp)
+            }
+            Spacer(Modifier.height(12.dp))
+            if (btState.message.isNotBlank() && !btState.sppConnected) {
+                Text(btState.message, color = PaperDim, fontSize = 11.sp, lineHeight = 16.sp)
+                Spacer(Modifier.height(10.dp))
+            }
+            if (btState.savedImages.isNotEmpty()) {
+                HorizontalDivider(color = InkLine)
+                Spacer(Modifier.height(10.dp))
+                Caption("最近收到 · ${btState.savedImages.size} 张")
+                Spacer(Modifier.height(6.dp))
+                val fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+                btState.savedImages.take(4).forEach { img ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(img.filename, color = Paper, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(
+                                "${img.sizeBytes / 1024} KB · ${fmt.format(Date(img.savedAt))}",
+                                color = PaperDim,
+                                fontFamily = SairaFont,
+                                fontSize = 10.sp,
+                            )
+                        }
+                        Text(
+                            "分享",
+                            color = NikonYellow,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(endfieldCut(6.dp))
+                                .clickable { onShare(img.uri, img.filename) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("更多照片和预览在「浏览 → 本机」里查看。", color = PaperDim, fontSize = 10.sp)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onTogglePairing,
+                    shape = endfieldCut(8.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, InkLine),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (showPairing) "收起配对" else "重新配对相机", color = Paper, fontSize = 12.sp)
+                }
+                if (bleState.phase == BlePhase.Error || !btState.autoReceive) {
+                    Button(
+                        onClick = onRetry,
+                        shape = endfieldCut(8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = NikonYellow, contentColor = Ink),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("重新连接蓝牙", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                }
+            }
+            if (bleState.pairingCode == null && bleState.phase == BlePhase.Bonding) {
+                Spacer(Modifier.height(8.dp))
+                Text(bleState.message, color = Paper, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+        }
+
+        if (showPairing || (!bleState.saved && bleState.phase != BlePhase.Idle)) {
+            if (bleState.devices.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = InkLine)
+                blStateDevices(bleState.devices, bleState.busy, onPair)
+            } else if (bleState.phase == BlePhase.Scanning) {
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = NikonYellow)
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在搜索附近的尼康相机…", color = PaperDim, fontSize = 11.sp)
+                }
+            }
+        }
+        if (bleState.pairingCode != null && bleState.saved) {
+            Spacer(Modifier.height(10.dp))
+            PairingCodeBlock(bleState.pairingCode, bleState.message)
+        }
+    }
+}
+
+@Composable
+private fun blStateDevices(
+    devices: List<BleCamera>,
+    busy: Boolean,
+    onPair: (BleCamera) -> Unit,
+) {
+    devices.forEachIndexed { index, camera ->
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !busy) { onPair(camera) }
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "%02d".format(index + 1),
+                color = PaperDim,
+                fontFamily = SairaFont,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.width(30.dp),
+            )
+            Column(Modifier.weight(1f)) {
+                Text(camera.name, color = Paper, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    camera.address,
+                    color = PaperDim,
+                    fontFamily = SairaFont,
+                    fontSize = 10.sp,
+                )
+            }
+            Text(
+                "配对",
+                color = Ink,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(endfieldCut(6.dp))
+                    .background(if (busy) InkLine else NikonYellow)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+            )
+        }
+        HorizontalDivider(color = InkLine)
+    }
+}
+
+@Composable
+private fun PairingCodeBlock(code: String, message: String) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(NikonYellow)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Text(
+            "PAIRING CODE",
+            color = Ink,
+            fontFamily = SairaFont,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.4.sp,
+        )
+        Text(
+            code,
+            color = Ink,
+            fontFamily = SairaFont,
+            fontSize = 30.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 4.sp,
+        )
+        Text(
+            "在手机系统弹窗点「配对」，并在相机屏幕上按 OK 确认同一配对码；两处都需要确认。",
+            color = Ink,
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+        )
+    }
+}
+
+// ------------------------------------------------------------------ Wi-Fi (unchanged functions, Endfield styling)
+
+@Composable
+private fun WifiSection(
+    repo: NikonLinkRepository,
+    mode: ConnectMode,
+    state: ConnState,
+    connected: Boolean,
+    wifiBusy: Boolean,
+    identity: com.achooluv.nikonlink.camera.CameraIdentity?,
+    profile: com.achooluv.nikonlink.camera.CameraProfile?,
+    extras: com.achooluv.nikonlink.CameraExtras?,
+    chunkSize: Int,
+    onRemote: () -> Unit,
+    onManual: () -> Unit,
+    onCopyDiagnostics: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        if (wifiBusy) {
+            Text(
+                (state as? ConnState.Connecting)?.step ?: "正在恢复连接…",
+                color = PaperDim,
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+        } else if (state is ConnState.Error) {
+            Text(
+                state.message,
+                color = Ember,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+
+        if (!connected) {
+            EndfieldPrimaryButton(
+                text = when {
+                    state is ConnState.Reconnecting -> "停止重连"
+                    state is ConnState.Connecting -> "取消连接"
+                    mode == ConnectMode.STA -> "扫描并连接"
+                    else -> "连接相机"
+                },
+                enabled = true,
+                onClick = {
+                    if (wifiBusy) repo.cancelConnect() else repo.connect(mode = mode)
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onManual,
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+                shape = endfieldCut(8.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, InkLine),
+            ) {
+                Text(if (mode == ConnectMode.STA) "手动 IP" else "手动 SSID", color = Paper, fontSize = 12.sp)
+            }
+            if (state is ConnState.Error) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onCopyDiagnostics,
+                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                    shape = endfieldCut(8.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, InkLine),
+                ) { Text("复制诊断信息", color = PaperDim, fontSize = 11.sp) }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (mode == ConnectMode.STA) "相机与手机连接同一路由器；App 会扫描当前网段，找不到时可用手动 IP。"
+                else "相机菜单打开「连接至智能设备 → Wi-Fi 连接」，手机连接相机热点后点「连接相机」。",
+                color = PaperDim,
+                fontSize = 10.sp,
+                lineHeight = 15.sp,
+            )
+        } else if (identity != null) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Eyebrow("// CONNECTED CAMERA", color = NikonYellow)
+                    Spacer(Modifier.height(2.dp))
+                    Text(identity.model, color = Paper, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+                Icon(Icons.Rounded.BatteryFull, contentDescription = null, tint = if ((identity.battery ?: 100) > 20) Paper else Ember, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    identity.battery?.let { "$it%" } ?: "—",
+                    color = Paper,
+                    fontFamily = SairaFont,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            HorizontalDivider(color = InkLine)
+            MetaRow("固件", identity.firmware.ifBlank { "—" })
+            HorizontalDivider(color = InkLine)
+            MetaRow("序列号", serialLabel(identity.serial))
+            extras?.lens?.let { MetaRow("镜头", it) }
+            extras?.exposure?.let { MetaRow("光圈/焦距", it) }
+            extras?.shutterCount?.let { MetaRow("快门数", "%,d".format(it)) }
+            MetaRow("传输分块", SettingsStore.chunkLabel(chunkSize))
+            MetaRow("断点续传", if (profile?.supportsPartialObject == true) "支持" else "相机不支持")
+            val free = identity.storageFree
+            if (free != null) {
+                MetaRow(
+                    "存储卡剩余",
+                    buildString {
+                        append(formatBytes(free))
+                        identity.storageTotal?.let { append(" / ").append(formatBytes(it)) }
+                    },
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EndfieldPrimaryButton(
+                    text = "进入遥控拍摄",
+                    enabled = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = onRemote,
+                )
+                OutlinedButton(
+                    onClick = { repo.disconnect() },
+                    shape = endfieldCut(8.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, InkLine),
+                    modifier = Modifier.weight(1f).height(48.dp),
+                ) { Text("断开连接", color = Paper, fontSize = 12.sp) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EndfieldPrimaryButton(
+    text: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(endfieldCut(9.dp))
+            .background(if (enabled) NikonYellow else EndfieldChip)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            color = if (enabled) Ink else PaperDim,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 
@@ -405,259 +911,6 @@ internal fun serialLabel(raw: String): String {
     if (trimmed.isEmpty()) return "—"
     val stripped = trimmed.trimStart('0')
     return stripped.ifEmpty { "—" }
-}
-
-@Composable
-private fun StepLine(number: String, text: String) {
-    Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(20.dp)
-                .background(NikonYellow.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                number,
-                style = androidx.compose.ui.text.TextStyle(
-                    color = NikonYellow,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = 10.sp,
-                    textAlign = TextAlign.Center,
-                    // Default font padding pushes the glyph down inside this small chip.
-                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-                ),
-            )
-        }
-        Spacer(Modifier.size(10.dp))
-        Text(text, color = Paper, fontSize = 12.5.sp)
-    }
-}
-
-@Composable
-private fun StatusEmblem(state: ConnState, onRemote: () -> Unit) {
-    val connected = state is ConnState.Connected
-    val busy = state is ConnState.Connecting || state is ConnState.Reconnecting
-    val failed = state is ConnState.Error
-
-    // Keep animation values as State and read them inside draw/graphicsLayer, so
-    // the emblem subtree does not recompose on every frame.
-    val flow: androidx.compose.runtime.State<Float>
-    val beat: androidx.compose.runtime.State<Float>
-    if (connected) {
-        val ripple = rememberInfiniteTransition(label = "ripple")
-        flow = ripple.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(3000, easing = LinearEasing), RepeatMode.Restart),
-            label = "focus",
-        )
-        beat = ripple.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                keyframes {
-                    durationMillis = 1600
-                    0f at 0
-                    1f at 110
-                    0f at 260
-                    0.8f at 360
-                    0f at 560
-                    0f at 1600
-                },
-                RepeatMode.Restart,
-            ),
-            label = "heartbeat",
-        )
-    } else {
-        flow = remember { mutableStateOf(0f) }
-        beat = remember { mutableStateOf(0f) }
-    }
-
-    // Only animate while a connection is actually in flight.
-    val spin: androidx.compose.runtime.State<Float>
-    val pulse: androidx.compose.runtime.State<Float>
-    if (busy) {
-        val transition = rememberInfiniteTransition(label = "emblem")
-        spin = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
-            label = "spin",
-        )
-        pulse = transition.animateFloat(
-            initialValue = 0.10f,
-            targetValue = 0.26f,
-            animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Reverse),
-            label = "pulse",
-        )
-    } else {
-        spin = remember { mutableStateOf(0f) }
-        pulse = remember { mutableStateOf(0f) }
-    }
-
-    val ringColor = when {
-        connected -> NikonYellow
-        failed -> Ember
-        busy -> NikonYellow.copy(alpha = 0.85f)
-        else -> InkLine
-    }
-
-    Box(
-        Modifier
-            .size(232.dp)
-            .clip(RoundedCornerShape(116.dp))
-            .clickable(enabled = connected) { onRemote() },
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val stroke = 7.dp.toPx()
-            val d = size.minDimension - stroke
-            val topLeft = Offset(stroke / 2f, stroke / 2f)
-            val arcSize = Size(d, d)
-
-            if (connected || busy) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            ringColor.copy(alpha = if (busy) pulse.value else 0.30f + 0.34f * beat.value),
-                            ringColor.copy(alpha = if (busy) 0f else 0.10f + 0.10f * beat.value),
-                            Color.Transparent,
-                        ),
-                        center = center,
-                        radius = size.minDimension / 2f,
-                    ),
-                    radius = size.minDimension / 2f,
-                )
-            }
-
-            drawArc(
-                color = InkLine,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(stroke),
-            )
-
-            when {
-                connected -> {
-                    // Heartbeat: the yellow ring swells slightly on each beat.
-                    val scale = 1f + 0.03f * beat.value
-                    val ringSize = (size.minDimension - stroke) * scale
-                    val ringTopLeft = Offset((size.width - ringSize) / 2f, (size.height - ringSize) / 2f)
-                    drawArc(
-                        brush = Brush.sweepGradient(
-                            listOf(NikonYellow, Color(0xFFFFE45C), NikonYellow),
-                        ),
-                        startAngle = -90f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = ringTopLeft,
-                        size = Size(ringSize, ringSize),
-                        style = Stroke(stroke, cap = StrokeCap.Round),
-                    )
-                }
-                busy -> {
-                    drawArc(
-                        color = NikonYellow,
-                        startAngle = spin.value - 90f,
-                        sweepAngle = 110f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(stroke, cap = StrokeCap.Round),
-                    )
-                }
-                failed -> drawArc(
-                    color = Ember.copy(alpha = 0.7f),
-                    startAngle = -90f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(stroke, cap = StrokeCap.Round),
-                )
-            }
-        }
-
-        Surface(
-            modifier = Modifier.size(150.dp).graphicsLayer { val s = 1f + 0.02f * beat.value; scaleX = s; scaleY = s },
-            shape = RoundedCornerShape(75.dp),
-            color = InkRaised,
-            border = BorderStroke(1.dp, NikonLinkTheme.colors.line),
-        ) {
-            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(75.dp)), contentAlignment = Alignment.Center) {
-                // Water surface: a drop lands in the centre each cycle, sending two
-                // soft-edged rings outward; they decelerate and fade before the rim.
-                if (connected) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        val maxR = size.minDimension / 2f
-                        for (i in 0..1) {
-                            val p = (flow.value + i * 0.5f) % 1f
-                            val eased = 1f - (1f - p) * (1f - p) // decelerating swell
-                            val radius = maxR * eased * 0.92f
-                            val alpha = 0.26f * (1f - eased)
-                            if (radius > 4f && alpha > 0.01f) {
-                                // Three offset strokes fake a soft, blurred crest.
-                                for (offset in listOf(-2f, 0f, 2f)) {
-                                    drawCircle(
-                                        color = NikonYellow.copy(
-                                            alpha = if (offset == 0f) alpha else alpha * 0.45f,
-                                        ),
-                                        radius = radius + offset.dp.toPx(),
-                                        style = Stroke(2.4.dp.toPx()),
-                                    )
-                                }
-                            }
-                        }
-                        // Impact bloom right after the drop.
-                        val bloom = (1f - flow.value * 2.4f).coerceIn(0f, 1f)
-                        if (bloom > 0f) {
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(NikonYellow.copy(alpha = 0.18f * bloom), Color.Transparent),
-                                    center = center,
-                                    radius = maxR * 0.6f,
-                                ),
-                                radius = maxR * 0.6f,
-                            )
-                        }
-                    }
-                }
-                if (connected) {
-                    Icon(
-                        Icons.Rounded.PhotoCamera,
-                        contentDescription = "遥控拍摄",
-                        tint = NikonYellow,
-                        modifier = Modifier.size(36.dp),
-                    )
-                } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Rounded.Link,
-                            contentDescription = null,
-                            tint = PaperDim,
-                            modifier = Modifier.size(30.dp),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            when {
-                                busy -> "LINKING"
-                                failed -> "OFFLINE"
-                                else -> "STANDBY"
-                            },
-                            color = PaperDim,
-                            fontSize = 10.sp,
-                            letterSpacing = 2.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -676,6 +929,7 @@ private fun ManualConnectDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = InkRaised,
+        shape = RectangleShape,
         title = {
             Text(
                 if (mode == ConnectMode.STA) "手动 IP" else "手动连接",
@@ -720,20 +974,15 @@ private fun ManualConnectDialog(
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it },
-                    label = {
-                        Text(if (mode == ConnectMode.STA) "相机 IP" else "相机 IP（可选）", fontSize = 12.sp)
-                    },
+                    label = { Text(if (mode == ConnectMode.STA) "相机 IP" else "相机 IP（可选）", fontSize = 12.sp) },
                     placeholder = { Text("192.168.1.50", fontSize = 12.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    if (mode == ConnectMode.STA) {
-                        "STA 模式下相机通常由路由器分配地址，形如 192.168.1.x。"
-                    } else {
-                        "通常留空即可自动查找；相机不在 192.168.1.x 网段时，再填实际地址。"
-                    },
+                    if (mode == ConnectMode.STA) "STA 模式下相机通常由路由器分配地址，形如 192.168.1.x。"
+                    else "通常留空即可自动查找；相机不在 192.168.1.x 网段时，再填实际地址。",
                     color = PaperDim.copy(alpha = 0.8f),
                     fontSize = 10.5.sp,
                     lineHeight = 15.sp,
@@ -742,28 +991,11 @@ private fun ManualConnectDialog(
         },
         confirmButton = {
             TextButton(onClick = { onConnect(ssid.trim(), pass, host.trim().takeIf { it.isNotBlank() }) }) {
-                Text("连接", color = NikonYellow)
+                Text("连接", color = NikonYellow, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消", color = PaperDim) }
         },
     )
-}
-
-private fun statusTitle(state: ConnState): String = when (state) {
-    is ConnState.Idle -> "未连接"
-    is ConnState.Connecting -> "正在连接"
-    is ConnState.Connected -> state.model
-    is ConnState.Reconnecting -> "连接中断，正在恢复"
-    is ConnState.Error -> "连接失败"
-}
-
-private fun statusSubtitle(state: ConnState, mode: ConnectMode): String = when (state) {
-    is ConnState.Idle -> ""
-    is ConnState.Connecting -> state.step
-    is ConnState.Connected -> "轻触圆环进入遥控"
-    is ConnState.Reconnecting ->
-        "第 ${state.attempt} 次重试，${state.waitSeconds} 秒后开始 · 点上方按钮可停止"
-    is ConnState.Error -> state.message
 }

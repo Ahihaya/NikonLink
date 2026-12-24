@@ -88,6 +88,11 @@ private enum class LibraryFilter(val label: String) {
 }
 
 /** Time window applied on top of the category filter, using the file's capture time. */
+private enum class BrowseView(val label: String) {
+    CAMERA("相机卡"),
+    LOCAL("本机"),
+}
+
 private enum class LibraryTimeFilter(val label: String) {
     ALL("全部时间"),
     TODAY("今天"),
@@ -199,6 +204,7 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
+    var viewMode by remember { mutableStateOf(BrowseView.CAMERA) }
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var timeFilter by remember { mutableStateOf(LibraryTimeFilter.ALL) }
     var filterMenu by remember { mutableStateOf(false) }
@@ -248,10 +254,14 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("浏览", color = Paper, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(3.dp))
+                ThreeColorStrip(width = 48.dp)
+                Spacer(Modifier.height(6.dp))
+                Eyebrow("// LIBRARY")
+                Text("浏览", color = Paper, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(2.dp))
                 Text(
                     when {
+                        viewMode == BrowseView.LOCAL -> "本机相册 · 蓝牙接收与已导入照片"
                         !connected -> "相机未连接"
                         busy && files.isEmpty() -> "正在读取存储卡…"
                         filter == LibraryFilter.MARKED ->
@@ -260,10 +270,10 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                         else -> "${visible.size} 个文件 · 预览使用相机 JPEG 缩略图"
                     },
                     color = NikonLinkTheme.colors.dim,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                 )
             }
-            if (connected && visible.isNotEmpty()) {
+            if (viewMode == BrowseView.CAMERA && connected && visible.isNotEmpty()) {
                 TextButton(onClick = { selection = visible.map { it.key }.toSet() }) {
                     Text("全选", color = PaperDim, fontSize = 12.sp)
                 }
@@ -272,7 +282,7 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                 onClick = {
                     if (filter == LibraryFilter.MARKED) repo.refreshTransferQueue() else repo.refreshLibrary()
                 },
-                enabled = connected && !busy && !queueBusy,
+                enabled = viewMode == BrowseView.CAMERA && connected && !busy && !queueBusy,
             ) {
                 if (busy) {
                     CircularProgressIndicator(
@@ -290,6 +300,39 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
             }
         }
 
+        // Camera card / local album switch
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp)
+                .height(34.dp)
+                .background(Ink)
+                .border(1.dp, InkLine),
+        ) {
+            BrowseView.entries.forEach { option ->
+                val active = option == viewMode
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .background(if (active) Paper else Color.Transparent)
+                        .clickable {
+                            viewMode = option
+                            selection = emptySet()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        option.label,
+                        color = if (active) Ink else PaperDim,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+
+        if (viewMode == BrowseView.CAMERA) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -371,9 +414,12 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                 ) { Text("重置", color = PaperDim, fontSize = 11.sp) }
             }
         }
+        }
 
         Box(Modifier.weight(1f)) {
-            if (!connected) {
+            if (viewMode == BrowseView.LOCAL) {
+                LocalGallery(Modifier.fillMaxSize())
+            } else if (!connected) {
                 EmptyState("先连接相机", "连接成功后，这里会显示存储卡里的照片、视频与 RAW。")
             } else if (visible.isEmpty() && busy) {
                 SkeletonGrid()
@@ -571,7 +617,7 @@ private fun SkeletonGrid() {
                     Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(endfieldCut(7.dp))
                         .background(InkCard),
                 )
                 Spacer(Modifier.height(6.dp))
@@ -579,7 +625,7 @@ private fun SkeletonGrid() {
                     Modifier
                         .fillMaxWidth(0.6f)
                         .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(androidx.compose.ui.graphics.RectangleShape)
                         .background(InkCard),
                 )
             }
@@ -622,12 +668,12 @@ private fun ThumbCell(
     Box(
         Modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(endfieldCut(7.dp))
             .background(InkCard)
             .border(
                 width = if (selected) 2.dp else 1.dp,
                 color = if (selected) NikonYellow else NikonLinkTheme.colors.line,
-                shape = RoundedCornerShape(12.dp),
+                shape = endfieldCut(7.dp),
             )
             .clickable(enabled = enabled, onClick = onClick),
     ) {
@@ -743,7 +789,7 @@ private fun SelectionBar(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-        shape = RoundedCornerShape(20.dp),
+        shape = endfieldCut(7.dp),
         color = InkRaised,
         border = androidx.compose.foundation.BorderStroke(1.dp, NikonLinkTheme.colors.line),
         shadowElevation = 12.dp,
@@ -763,7 +809,7 @@ private fun SelectionBar(
                 Button(
                     onClick = onDownload,
                     enabled = enabled,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = endfieldCut(7.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NikonYellow,
                         contentColor = Color(0xFF161200),
@@ -803,12 +849,12 @@ private fun QualityPill(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .height(28.dp)
-            .clip(RoundedCornerShape(9.dp))
+            .clip(endfieldCut(7.dp))
             .background(if (selected) NikonYellow else Ink)
             .border(
                 width = 1.dp,
                 color = if (selected) NikonYellow else NikonLinkTheme.colors.line,
-                shape = RoundedCornerShape(9.dp),
+                shape = endfieldCut(7.dp),
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp),
@@ -840,7 +886,7 @@ private fun DeleteStatusArea(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
-            .background(InkCard, RoundedCornerShape(16.dp))
+            .background(InkCard, endfieldCut(7.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -916,7 +962,7 @@ private fun DownloadBanner(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
-            .background(InkCard, RoundedCornerShape(16.dp))
+            .background(InkCard, endfieldCut(7.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -960,7 +1006,7 @@ private fun TransferResultBar(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
-            .background(InkCard, RoundedCornerShape(16.dp))
+            .background(InkCard, endfieldCut(7.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1024,16 +1070,16 @@ private fun FilterMenuChip(text: String, active: Boolean, onClick: () -> Unit) {
     Row(
         Modifier
             .height(32.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (active) NikonYellow else NikonLinkTheme.colors.card)
-            .border(1.dp, if (active) NikonYellow else NikonLinkTheme.colors.line, RoundedCornerShape(10.dp))
+            .clip(endfieldCut(7.dp))
+            .background(if (active) NikonYellow else Ink)
+            .border(1.dp, if (active) NikonYellow else InkLine, endfieldCut(7.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text,
-            color = if (active) Color(0xFF161200) else PaperDim,
+            color = if (active) Ink else PaperDim,
             fontSize = 11.sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
         )
@@ -1041,7 +1087,7 @@ private fun FilterMenuChip(text: String, active: Boolean, onClick: () -> Unit) {
         Icon(
             Icons.Rounded.ExpandMore,
             contentDescription = null,
-            tint = if (active) Color(0xFF161200) else PaperDim,
+            tint = if (active) Ink else PaperDim,
             modifier = Modifier.size(16.dp),
         )
     }

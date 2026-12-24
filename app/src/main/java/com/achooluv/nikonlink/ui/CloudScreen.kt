@@ -137,12 +137,15 @@ fun CloudScreen(onTry: (CloudRecipe) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("云创", color = Paper, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(3.dp))
+                ThreeColorStrip(width = 48.dp)
+                Spacer(Modifier.height(6.dp))
+                Eyebrow("// CLOUD")
+                Text("云创", color = Paper, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(2.dp))
                 Text(
                     if (loading) "正在获取滤镜目录…" else "${recipes.size} 个官方滤镜 · 直接套用滤镜，实时预览和下载",
                     color = NikonLinkTheme.colors.dim,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                 )
             }
             IconButton(onClick = { refresh() }, enabled = !loading) {
@@ -164,7 +167,7 @@ fun CloudScreen(onTry: (CloudRecipe) -> Unit) {
                     Box(
                         Modifier
                             .height(30.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(endfieldCut(7.dp))
                             .background(if (active) NikonYellow else InkCard)
                             .clickable { sort = s }
                             .padding(horizontal = 11.dp),
@@ -179,7 +182,7 @@ fun CloudScreen(onTry: (CloudRecipe) -> Unit) {
                 Modifier
                     .weight(1f)
                     .height(30.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(endfieldCut(7.dp))
                     .background(InkCard)
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -261,7 +264,7 @@ private fun CloudRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(endfieldCut(7.dp))
             .background(InkCard)
             .clickable(onClick = onClick)
             .padding(8.dp),
@@ -270,7 +273,7 @@ private fun CloudRow(
         Box(
             Modifier
                 .size(58.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(endfieldCut(7.dp))
                 .background(InkRaised),
         ) {
             if (cover != null) {

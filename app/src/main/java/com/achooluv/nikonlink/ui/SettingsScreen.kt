@@ -342,12 +342,7 @@ private fun SettingsHome(
     onOpenBlog: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(horizontal = 20.dp)) {
-            Spacer(Modifier.height(6.dp))
-            Text("设置", color = Paper, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(3.dp))
-            Text("改动立即生效，无需保存", color = NikonLinkTheme.colors.dim, fontSize = 12.sp)
-        }
+        ScreenHeader("设置", "改动立即生效，无需保存")
 
         Column(
             Modifier
@@ -582,7 +577,7 @@ private fun UsagePanel(
             val open = expandedKey == key
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                shape = RoundedCornerShape(18.dp),
+                shape = endfieldCut(7.dp),
                 color = InkCard,
                 border = androidx.compose.foundation.BorderStroke(1.dp, NikonLinkTheme.colors.line),
             ) {
@@ -669,7 +664,7 @@ private fun TutorialStepRow(step: TutorialStep, compact: Boolean) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .background(Ink, RoundedCornerShape(8.dp))
+                        .background(Ink, endfieldCut(7.dp))
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Mono(step.code, color = Mint, size = 11)
@@ -717,7 +712,7 @@ private fun TransportPanel(
                             fontSize = 12.sp,
                         )
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = endfieldCut(7.dp),
                     colors = FilterChipDefaults.filterChipColors(
                         containerColor = Ink,
                         labelColor = PaperDim,
@@ -770,12 +765,12 @@ private fun TransportPanel(
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .clip(endfieldCut(7.dp))
                         .background(if (selected) NikonYellow else Ink)
                         .border(
                             width = 1.dp,
                             color = if (selected) NikonYellow else NikonLinkTheme.colors.line,
-                            shape = RoundedCornerShape(11.dp),
+                            shape = endfieldCut(7.dp),
                         )
                         .clickable { onChunk(size) },
                     contentAlignment = Alignment.Center,
@@ -835,7 +830,7 @@ private fun ConnectionPanel(
                         selected = keepAliveSeconds == seconds,
                         onClick = { onKeepAliveSeconds(seconds) },
                         label = { Text("${seconds}s", fontSize = 12.sp) },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = endfieldCut(7.dp),
                         colors = FilterChipDefaults.filterChipColors(
                             containerColor = Ink,
                             labelColor = PaperDim,
@@ -923,7 +918,7 @@ private fun PairingSection(
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(endfieldCut(7.dp))
                 .clickable(enabled = !running, onClick = onPair)
                 .padding(vertical = 6.dp, horizontal = 2.dp),
         )
@@ -1051,7 +1046,7 @@ private fun AboutLink(label: String, value: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(endfieldCut(7.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1085,7 +1080,7 @@ private fun SettingsRow(title: String, value: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(endfieldCut(7.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1113,7 +1108,7 @@ private fun ActionRow(title: String, subtitle: String, onClick: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(endfieldCut(7.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp),
     ) {
@@ -1177,7 +1172,7 @@ private fun UpdateBadge(state: UpdateManager.State, onClick: () -> Unit) {
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(endfieldCut(7.dp))
             .background(bg)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1215,7 +1210,7 @@ private fun UpdateDialog(
             Modifier
                 .padding(horizontal = 24.dp)
                 .widthIn(max = 400.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .clip(endfieldCut(7.dp))
                 .background(InkRaised)
                 .padding(20.dp),
         ) {
@@ -1262,7 +1257,7 @@ private fun UpdateDialog(
                 Modifier
                     .fillMaxWidth()
                     .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .clip(androidx.compose.ui.graphics.RectangleShape)
                     .background(InkLine),
             ) {
                 Box(
@@ -1308,7 +1303,7 @@ private fun UpdateDialog(
                 }
                 Button(
                     onClick = primary.second,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = endfieldCut(7.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NikonYellow,
                         contentColor = Color(0xFF161200),

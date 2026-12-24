@@ -298,7 +298,7 @@ fun FilterPreviewScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp)
                 .aspectRatio(3f / 2f)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(endfieldCut(7.dp))
                 .background(InkCard),
             contentAlignment = Alignment.Center,
         ) {
@@ -355,7 +355,7 @@ fun FilterPreviewScreen(
                     Modifier
                         .weight(1f)
                         .height(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(endfieldCut(7.dp))
                         .background(InkCard)
                         .pointerInput(Unit) {
                             detectTapGestures(onPress = {
@@ -397,7 +397,7 @@ fun FilterPreviewScreen(
                     },
                     enabled = !saving && currentParams != null && paramsError == null,
                     modifier = Modifier.height(44.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = endfieldCut(7.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NikonYellow,
                         contentColor = Color(0xFF161200),
@@ -483,7 +483,7 @@ private fun FilterTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(9.dp)
+    val shape = endfieldCut(7.dp)
     Box(
         modifier
             .aspectRatio(1.5f)
@@ -562,7 +562,7 @@ private fun ParameterStrip(params: Map<String, String>?, error: String?, modifie
                     shown.forEach { (label, value) ->
                         Row(
                             Modifier
-                                .clip(RoundedCornerShape(7.dp))
+                                .clip(endfieldCut(7.dp))
                                 .background(InkCard)
                                 .padding(horizontal = 7.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,

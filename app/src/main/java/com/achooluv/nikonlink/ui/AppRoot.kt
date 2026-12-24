@@ -16,16 +16,21 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Palette
@@ -73,19 +78,18 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 /** Top-level destinations. Cloud is only present while Nikon Imaging Cloud is enabled. */
-private enum class RootTab(val key: String, val label: String, val icon: ImageVector) {
-    CONNECT("connect", "连接", Icons.Rounded.Link),
-    BROWSE("browse", "浏览", Icons.Rounded.PhotoLibrary),
-    REMOTE("remote", "遥控", Icons.Rounded.PhotoCamera),
-    CLOUD("cloud", "云创", Icons.Rounded.Palette),
-    SETTINGS("settings", "设置", Icons.Rounded.Settings),
+private enum class RootTab(val key: String, val label: String, val english: String, val icon: ImageVector) {
+    CONNECT("connect", "连接", "LINK", Icons.Rounded.Link),
+    BROWSE("browse", "浏览", "LIBRARY", Icons.Rounded.PhotoLibrary),
+    REMOTE("remote", "遥控", "REMOTE", Icons.Rounded.PhotoCamera),
+    CLOUD("cloud", "云创", "CLOUD", Icons.Rounded.Palette),
+    SETTINGS("settings", "设置", "CONFIG", Icons.Rounded.Settings),
 }
 
 @Composable
 fun AppRoot(repo: NikonLinkRepository) {
     var tabKey by rememberSaveable { mutableStateOf(RootTab.CONNECT.key) }
     var settingsPageRequest by rememberSaveable { mutableStateOf<String?>(null) }
-    var showBluetooth by rememberSaveable { mutableStateOf(false) }
     val appContext = LocalContext.current.applicationContext
     val bleManager = remember { NikonBleManager.get(appContext) }
     val bleState by bleManager.state.collectAsStateWithLifecycle()
@@ -120,7 +124,6 @@ fun AppRoot(repo: NikonLinkRepository) {
     BackHandler(enabled = activeTab != RootTab.CONNECT) { tabKey = RootTab.CONNECT.key }
     BackHandler(enabled = tryOnRecipe != null) { tryOnRecipe = null }
     BackHandler(enabled = filterImage != null) { filterImage = null }
-    BackHandler(enabled = showBluetooth) { showBluetooth = false }
 
     // Heartbeat interval is relaxed while the app is in the background.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -164,31 +167,51 @@ fun AppRoot(repo: NikonLinkRepository) {
                 if (!remoteFullScreen) {
                     Column {
                         HorizontalDivider(thickness = 1.dp, color = InkLine)
-                        NavigationBar(
-                            containerColor = InkRaised,
-                            tonalElevation = 0.dp,
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(Ink)
+                                .navigationBarsPadding()
+                                .height(74.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             tabs.forEach { tab ->
                                 val selected = tab == activeTab
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { tabKey = tab.key },
-                                    icon = { Icon(tab.icon, contentDescription = null) },
-                                    label = {
-                                        Text(
-                                            tab.label,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        )
-                                    },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = Color(0xFF161200),
-                                        selectedTextColor = NikonYellow,
-                                        indicatorColor = NikonYellow,
-                                        unselectedIconColor = PaperDim,
-                                        unselectedTextColor = PaperDim,
-                                    ),
-                                )
+                                Column(
+                                    Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                        .clip(if (selected) endfieldCut(7.dp) else RectangleShape)
+                                        .background(if (selected) NikonYellow else Color.Transparent)
+                                        .clickable { tabKey = tab.key },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        tab.icon,
+                                        contentDescription = tab.label,
+                                        tint = if (selected) Ink else PaperDim,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        tab.english,
+                                        color = if (selected) Ink else PaperDim,
+                                        fontFamily = SairaFont,
+                                        fontSize = 7.sp,
+                                        lineHeight = 8.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.8.sp,
+                                    )
+                                    Text(
+                                        tab.label,
+                                        color = if (selected) Ink else PaperDim,
+                                        fontSize = 9.sp,
+                                        lineHeight = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                }
                             }
                         }
                     }
@@ -211,7 +234,6 @@ fun AppRoot(repo: NikonLinkRepository) {
                                 settingsPageRequest = SETTINGS_PAGE_USAGE
                                 tabKey = RootTab.SETTINGS.key
                             },
-                            onOpenBluetooth = { showBluetooth = true },
                         )
                         RootTab.BROWSE -> BrowseScreen(repo, onFilterImage = { filterImage = it })
                         RootTab.REMOTE -> if (connected) {
@@ -249,18 +271,6 @@ fun AppRoot(repo: NikonLinkRepository) {
         ) {
             Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
                 lastTryOn?.let { recipe -> TryOnScreen(recipe = recipe, onClose = { tryOnRecipe = null }) }
-            }
-        }
-
-        if (showBluetooth) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Ink)
-                    .statusBarsPadding()
-                    .pointerInput(Unit) { detectTapGestures { } },
-            ) {
-                BluetoothLinkScreen(onBack = { showBluetooth = false })
             }
         }
     }
@@ -302,7 +312,7 @@ private fun RemoteEmptyState(onConnect: () -> Unit) {
         Spacer(Modifier.height(22.dp))
         Button(
             onClick = onConnect,
-            shape = RoundedCornerShape(14.dp),
+            shape = endfieldCut(7.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = NikonYellow,
                 contentColor = Color(0xFF161200),

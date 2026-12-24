@@ -187,7 +187,7 @@ fun TryOnScreen(recipe: CloudRecipe, onClose: () -> Unit) {
                     Spacer(Modifier.height(10.dp))
                     androidx.compose.material3.Button(
                         onClick = { permissionLauncher.launch(permission) },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = endfieldCut(7.dp),
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                             containerColor = NikonYellow, contentColor = Color(0xFF161200),
                         ),
@@ -233,7 +233,7 @@ fun TryOnScreen(recipe: CloudRecipe, onClose: () -> Unit) {
                                 Modifier
                                     .align(Alignment.Center)
                                     .size(cardW, cardH)
-                                    .clip(RoundedCornerShape(20.dp))
+                                    .clip(endfieldCut(7.dp))
                                     .background(InkCard),
                             ) {
                                 Image(
@@ -258,7 +258,7 @@ fun TryOnScreen(recipe: CloudRecipe, onClose: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(14.dp)).background(InkCard)
+                    Modifier.weight(1f).height(46.dp).clip(endfieldCut(7.dp)).background(InkCard)
                         .pointerInput(Unit) {
                             detectTapGestures(onPress = {
                                 showOriginal = true
@@ -293,7 +293,7 @@ fun TryOnScreen(recipe: CloudRecipe, onClose: () -> Unit) {
                     },
                     enabled = !saving && paramsReady && paramsError == null,
                     modifier = Modifier.height(46.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = endfieldCut(7.dp),
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                         containerColor = NikonYellow, contentColor = Color(0xFF161200),
                     ),

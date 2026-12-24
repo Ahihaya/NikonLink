@@ -197,7 +197,7 @@ fun BluetoothLinkScreen(onBack: () -> Unit) {
                             }
                         },
                         enabled = !bleState.busy,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = endfieldCut(7.dp),
                         modifier = Modifier.weight(1f),
                     ) { Text(if (bleState.phase == BlePhase.Scanning) "停止扫描" else "扫描相机", color = Paper, fontSize = 12.sp) }
                     if (bleState.saved) {
@@ -206,7 +206,7 @@ fun BluetoothLinkScreen(onBack: () -> Unit) {
                                 if (bleState.connected) ble.setEnabled(false) else withPermissions(BtPending.ConnectAll)
                             },
                             enabled = !bleState.busy,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = endfieldCut(7.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = NikonYellow, contentColor = Color(0xFF161200)),
                             modifier = Modifier.weight(1f),
                         ) {
@@ -280,14 +280,14 @@ fun BluetoothLinkScreen(onBack: () -> Unit) {
                     Button(
                         onClick = { bt.setAutoReceive(true) },
                         enabled = !btState.autoReceive && !btState.busy,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = endfieldCut(7.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = NikonYellow, contentColor = Color(0xFF161200)),
                         modifier = Modifier.weight(1f),
                     ) { Text(if (btState.autoReceive) "自动接收运行中" else "开启蓝牙自动接收", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     OutlinedButton(
                         onClick = { bt.setAutoReceive(false) },
                         enabled = btState.autoReceive && !btState.busy,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = endfieldCut(7.dp),
                         modifier = Modifier.weight(1f),
                     ) { Text(if (btState.busy) "正在传输…" else "停止自动接收", color = Paper, fontSize = 12.sp) }
                 }
@@ -296,13 +296,13 @@ fun BluetoothLinkScreen(onBack: () -> Unit) {
                     OutlinedButton(
                         onClick = { bt.probeBleRemote() },
                         enabled = !btState.querying && !btState.busy,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = endfieldCut(7.dp),
                         modifier = Modifier.weight(1f),
                     ) { Text("探测 BLE 遥控", color = Paper, fontSize = 12.sp) }
                     OutlinedButton(
                         onClick = { bt.enableBleRemote() },
                         enabled = !btState.querying && !btState.busy,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = endfieldCut(7.dp),
                         modifier = Modifier.weight(1f),
                     ) { Text(if (btState.remoteActive) "已进入遥控模式" else "进入 BLE 遥控", color = Paper, fontSize = 12.sp) }
                 }
@@ -311,19 +311,19 @@ fun BluetoothLinkScreen(onBack: () -> Unit) {
                     OutlinedButton(
                         onClick = { bt.takePhotoBle() },
                         enabled = !btState.querying && !btState.busy,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = endfieldCut(7.dp),
                         modifier = Modifier.weight(1f),
                     ) { Text("BLE 单拍", color = NikonYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     OutlinedButton(
                         onClick = { bt.sendBleKey(com.achooluv.nikonlink.geo.NikonBleKey.SHUTTER_HALF, 1) },
                         enabled = !btState.querying && !btState.busy,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = endfieldCut(7.dp),
                         modifier = Modifier.weight(1f),
                     ) { Text("半按对焦", color = Paper, fontSize = 12.sp) }
                     OutlinedButton(
                         onClick = { bt.sendBleKey(com.achooluv.nikonlink.geo.NikonBleKey.SHUTTER_RELEASE, 1) },
                         enabled = !btState.querying && !btState.busy,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = endfieldCut(7.dp),
                         modifier = Modifier.weight(1f),
                     ) { Text("释放快门", color = Paper, fontSize = 12.sp) }
                 }
@@ -383,7 +383,7 @@ fun BluetoothLinkScreen(onBack: () -> Unit) {
                         OutlinedButton(
                             onClick = { bt.refreshPhotos() },
                             enabled = btState.ready && !btState.busy,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = endfieldCut(7.dp),
                             modifier = Modifier.weight(1f),
                         ) { Text("读取照片列表", color = Paper, fontSize = 12.sp) }
                         Button(
@@ -393,7 +393,7 @@ fun BluetoothLinkScreen(onBack: () -> Unit) {
                                 else bt.refreshPhotos()
                             },
                             enabled = btState.ready && !btState.busy,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = endfieldCut(7.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = NikonYellow, contentColor = Color(0xFF161200)),
                             modifier = Modifier.weight(1f),
                         ) { Text("下载最新张 2MP", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
@@ -403,13 +403,13 @@ fun BluetoothLinkScreen(onBack: () -> Unit) {
                         OutlinedButton(
                             onClick = { bt.toggleAutoTransfer() },
                             enabled = btState.ready && !btState.busy,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = endfieldCut(7.dp),
                             modifier = Modifier.weight(1f),
                         ) { Text(if (btState.autoTransfer) "停止自动传输" else "开启自动传输(0x9520)", color = Paper, fontSize = 11.sp) }
                         OutlinedButton(
                             onClick = { bt.downloadAutoTransferList() },
                             enabled = btState.ready && !btState.busy,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = endfieldCut(7.dp),
                             modifier = Modifier.weight(1f),
                         ) { Text("下载自动传输列表", color = Paper, fontSize = 11.sp) }
                     }
