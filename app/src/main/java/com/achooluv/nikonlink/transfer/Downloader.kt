@@ -124,12 +124,15 @@ class Downloader(
         var lastUri: String? = null
         val failedFiles = ArrayList<CameraFile>()
 
-        val shareStillMode = quality == TransferQuality.COMPRESSED
+        val shareStillMode = quality == TransferQuality.COMPRESSED || quality == TransferQuality.CAMERA_2MP
+        val camera2MpMode = quality == TransferQuality.CAMERA_2MP
         queue.forEachIndexed { index, file ->
             coroutineContext.ensureActive()
             val shareStill = shareStillMode && file.kind != FileKind.MOVIE
-            val rawShare = shareStill && file.kind == FileKind.RAW
-            val plannedSize = if (rawShare) 0L else file.size
+            val rawShare = shareStill && !camera2MpMode && file.kind == FileKind.RAW
+            // Any still fetched as a camera-generated JPEG instead of the original object.
+            val remoteShare = rawShare || (shareStill && camera2MpMode)
+            val plannedSize = if (remoteShare) 0L else file.size
             val part = partFile(file)
             var offset = if (part.exists()) part.length() else 0L
             if (offset > file.size) {
@@ -137,7 +140,7 @@ class Downloader(
                 offset = 0
             }
 
-            var fileBytes = if (rawShare) 0L else offset
+            var fileBytes = if (remoteShare) 0L else offset
             var message: String? = null
             speed = 0L
             lastTick = System.currentTimeMillis()
@@ -163,21 +166,26 @@ class Downloader(
             emit()
 
             try {
-                if (rawShare) {
-                    // RAW-only shot in compressed mode: skip the huge NEF and use the
-                    // camera's embedded large preview (0x90C4) as the share JPEG.
-                    Diagnostics.log("生成分享 JPG ${file.name}（相机大预览）")
-                    message = "正在读取相机预览…"
+                if (remoteShare) {
+                    // Camera-generated share copy instead of the original object:
+                    // - "相机 2MP": Nikon GetLssImage 0x9522 (sizeClass 3, ~800KB on Z6II),
+                    //   falling back to the 0x90C4 large preview if the body rejects 0x9522.
+                    // - "小图 JPG" for RAW-only shots: camera large preview (0x90C4) only.
+                    Diagnostics.log("生成分享 JPG ${file.name}（${if (camera2MpMode) "相机 2MP" else "相机大预览"}）")
+                    message = if (camera2MpMode) "正在读取相机 2MP 图片…" else "正在读取相机预览…"
                     emit()
-                    val preview = client.largeThumbnail(file.handle)
-                    val shareBytes = normalizeShareJpeg(preview)
+                    val shareBytes = if (camera2MpMode) {
+                        fetchCamera2Mp(client, file)
+                    } else {
+                        normalizeShareJpeg(client.largeThumbnail(file.handle))
+                    }
                     val shareTemp = shareFile(file)
                     try {
                         shareTemp.writeBytes(shareBytes)
                         lastUri = publish(
                             file,
                             shareTemp,
-                            nameOverride = shareJpegName(file.name, isRaw = true),
+                            nameOverride = shareJpegName(file.name, isRaw = file.kind == FileKind.RAW),
                         ).toString()
                     } finally {
                         runCatching { shareTemp.delete() }
@@ -410,6 +418,24 @@ class Downloader(
      * JPEG. Keep the bytes untouched when they fit the share size; otherwise
      * downsize/re-encode them like a JPEG original.
      */
+    /**
+     * "相机 2MP" share copy: ask the camera for its own ~2MP JPEG (0x9522, sizeClass 3).
+     * Falls back to the camera's large embedded preview (0x90C4) when 0x9522 is unavailable.
+     */
+    private fun fetchCamera2Mp(client: PtpIpClient, file: CameraFile): ByteArray {
+        val lss = runCatching { client.lssImage(file.handle, 3) }.getOrNull()
+        if (lss != null && lss.size > 1024) {
+            var start = 0
+            while (start + 1 < lss.size && !(lss[start] == 0xFF.toByte() && lss[start + 1] == 0xD8.toByte())) start++
+            val jpeg = if (start in 1..64) lss.copyOfRange(start, lss.size) else lss
+            if (jpeg.size > 2 && jpeg[0] == 0xFF.toByte() && jpeg[1] == 0xD8.toByte()) {
+                Diagnostics.log("0x9522 相机 2MP：${file.name} → ${jpeg.size} B")
+                return normalizeShareJpeg(jpeg)
+            }
+        }
+        Diagnostics.log("0x9522 未返回有效 JPEG（${file.name}），回退 0x90C4 相机大预览")
+        return normalizeShareJpeg(client.largeThumbnail(file.handle))
+    }
     private fun normalizeShareJpeg(bytes: ByteArray): ByteArray {
         if (bytes.isEmpty()) throw IOException("相机没有返回 RAW 预览图")
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

@@ -986,7 +986,8 @@ class NikonLinkRepository private constructor(private val app: Application) {
             }
         }
         if (current != 0 && options.none { it.raw == current }) options.add(0, ParamOption(current, shutterVendorLabel(current)))
-        val writable = desc[4].toInt() == 1
+        // Nikon marks 0xD100 read-only in the descriptor yet accepts writes like SnapBridge sends them.
+        val writable = options.isNotEmpty()
         Diagnostics.log("快门属性 0xD100：type=0x%04X writable=%s current=0x%08X items=${options.size}".format(type, writable, current))
         return CameraControl("shutter", "快门", 0xD100, type, current, writable, options)
     }
@@ -1084,11 +1085,18 @@ class NikonLinkRepository private constructor(private val app: Application) {
                 delay(450)
                 if (failed != null) {
                     _controlError.value = "相机拒绝了「${control.label}」的调整" +
-                        if (control.key == "shutter" || control.key == "aperture") "（请先切到 M 档再试）" else ""
+                        when (control.key) {
+                            "shutter", "aperture" -> "（请先切到 M 档再试）"
+                            "afarea" -> "（当前对焦模式下该区域不可用）"
+                            else -> ""
+                        }
                     runCatching { refreshControls() }
                 } else {
                     _controlError.value = null
                     runCatching { refreshRemoteInfo(quiet = true) }
+                    // Dependent controls change with mode (e.g. AF-area options differ
+                    // between AF-S / AF-C / MF), so refresh the descriptor list as well.
+                    runCatching { refreshControls() }
                 }
             } finally {
                 liveViewPaused = false
@@ -2199,9 +2207,9 @@ class NikonLinkRepository private constructor(private val app: Application) {
             TransferQuality.ORIGINAL ->
                 if (settings.pairJpeg.value) expandRawJpegPairs(files) else files
             // Share copies only need a JPEG source: for a RAW+JPG pair drop the
-            // RAW and compress the JPEG; a RAW-only selection uses the camera's
-            // embedded preview instead of transferring the whole NEF.
-            TransferQuality.COMPRESSED -> preferJpegSiblings(files)
+            // RAW and fetch/compress the JPEG; a RAW-only selection uses the camera's
+            // embedded preview (小图 JPG) or camera-generated 2MP (相机 2MP).
+            TransferQuality.CAMERA_2MP, TransferQuality.COMPRESSED -> preferJpegSiblings(files)
         }
         synchronized(pendingLock) {
             for (file in prepared) {

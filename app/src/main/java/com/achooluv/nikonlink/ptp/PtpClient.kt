@@ -471,6 +471,10 @@ class PtpIpClient(private val friendlyName: String) : Closeable {
         collect(Ptp.OP_DELETE_OBJECT, intArrayOf(handle))
     }
 
+    /** Nikon 0x9522: camera-generated compressed JPEG for [handle] (sizeClass 3 = 2MP, 1 = VGA). */
+    fun lssImage(handle: Int, sizeClass: Int = 3): ByteArray =
+        collect(0x9522, intArrayOf(handle, sizeClass, 0))
+
     /** Nikon 640px preview; bodies that reject the vendor op throw a [PtpException]. */
     fun largeThumbnail(handle: Int): ByteArray = collect(Ptp.OP_NIKON_GET_LARGE_THUMB, intArrayOf(handle))
 

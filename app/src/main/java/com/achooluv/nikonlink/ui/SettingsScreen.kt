@@ -373,7 +373,11 @@ private fun SettingsHome(
                 icon = Icons.Rounded.SwapVert,
                 title = "传输",
                 value = "自动拉取${if (autoPull) "开" else "关"} · " +
-                    if (transferQuality == TransferQuality.COMPRESSED) "压缩 JPG" else SettingsStore.chunkLabel(chunk),
+                    when (transferQuality) {
+                        TransferQuality.COMPRESSED -> "小图 JPG"
+                        TransferQuality.CAMERA_2MP -> "相机 2MP"
+                        else -> SettingsStore.chunkLabel(chunk)
+                    },
                 onClick = { onOpen(SettingsPage.TRANSPORT) },
             )
             LibraryDivider()
@@ -748,17 +752,17 @@ private fun TransportPanel(
         Caption("下载画质")
         Spacer(Modifier.height(10.dp))
         IosSegmentedControl(
-            options = listOf("原图", "压缩 JPG · 约 2MP"),
-            selectedIndex = if (transferQuality == TransferQuality.COMPRESSED) 1 else 0,
+            options = listOf("原图", "相机 2MP", "小图 JPG"),
+            selectedIndex = transferQuality.ordinal.coerceIn(0, 2),
             onSelect = { idx ->
-                onTransferQuality(if (idx == 1) TransferQuality.COMPRESSED else TransferQuality.ORIGINAL)
+                onTransferQuality(TransferQuality.entries.getOrElse(idx) { TransferQuality.ORIGINAL })
             },
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            "压缩 JPG 类似 SnapBridge 的即时分享：照片下载后在手机上缩到长边 1920px（约 2MP）再压缩，" +
-                "省空间、方便直接发出去；RAW+JPG 同拍时只取 JPG 压缩，只有 RAW 时用相机内嵌预览生成。" +
-                "视频始终保持原文件。",
+            "相机 2MP：由相机直接生成约 2MP JPEG（Z6II 实测约 800KB，与蓝牙自动接收的画质一致），通过 0x9522 获取，不支持时回退到相机大预览。\n" +
+                "小图 JPG：手机把照片缩到长边 1920px 再按质量 85 重编码，文件最小（常见 100–400KB）。\n" +
+                "RAW+JPG 同拍只取 JPG；只有 RAW 时由相机预览生成。视频始终保持原文件。",
             color = PaperDim,
             fontSize = 11.sp,
             lineHeight = 16.sp,
@@ -793,6 +797,25 @@ private fun TransportPanel(
         Spacer(Modifier.height(10.dp))
         Text(
             "块越大往返次数越少、速度越快；网络不稳时用 1–2 MiB 更平滑。断点续传始终按块边界恢复。",
+            color = PaperDim,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+        )
+        HorizontalDivider(
+            color = NikonLinkTheme.colors.line,
+            modifier = Modifier.padding(vertical = 16.dp),
+        )
+        Caption("蓝牙接收图片尺寸")
+        Spacer(Modifier.height(10.dp))
+        val btImageSize by repo.settings.btImageSize.collectAsStateWithLifecycle()
+        IosSegmentedControl(
+            options = listOf("2MP · 约 800KB", "VGA 小图"),
+            selectedIndex = if (btImageSize == 1) 1 else 0,
+            onSelect = { idx -> repo.settings.setBtImageSize(if (idx == 0) 3 else 1) },
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "蓝牙自动接收时向相机请求的压缩 JPG 尺寸：2MP 与 SnapBridge 一致（Z6II 实测约 800–940KB）；VGA 为更小的预览图，接收更快。",
             color = PaperDim,
             fontSize = 11.sp,
             lineHeight = 16.sp,

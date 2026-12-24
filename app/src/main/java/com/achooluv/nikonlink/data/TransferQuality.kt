@@ -10,7 +10,12 @@ package com.achooluv.nikonlink.data
  */
 enum class TransferQuality(val key: String, val label: String) {
     ORIGINAL("original", "原图"),
-    COMPRESSED("compressed", "压缩 JPG"),
+
+    /** Camera-generated ~2MP JPEG via Nikon GetLssImage 0x9522 (about 800KB on Z6II). */
+    CAMERA_2MP("camera_2mp", "相机 2MP"),
+
+    /** Phone-recompressed small JPEG (long edge 1920, quality 85; often only 100-400KB). */
+    COMPRESSED("compressed", "小图 JPG"),
     ;
 
     companion object {

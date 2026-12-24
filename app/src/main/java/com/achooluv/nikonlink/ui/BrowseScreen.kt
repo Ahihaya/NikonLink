@@ -856,17 +856,61 @@ private fun SelectionBar(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(
-                Modifier
-                    .height(30.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(Color(0x24FFFFFF))
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(15.dp))
-                    .padding(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CompactQuality("原图", selected = quality == TransferQuality.ORIGINAL) { onQuality(TransferQuality.ORIGINAL) }
-                CompactQuality("2MP", selected = quality == TransferQuality.COMPRESSED) { onQuality(TransferQuality.COMPRESSED) }
+            // Quality picker: 原图 / 相机 2MP (~800KB) / 小图 JPG (recompressed, small)
+            var qualityMenu by remember { mutableStateOf(false) }
+            Box {
+                Row(
+                    Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(Color(0x24FFFFFF))
+                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(15.dp))
+                        .clickable(enabled = enabled) { qualityMenu = true }
+                        .padding(start = 9.dp, end = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        quality.label,
+                        color = Paper,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        Icons.Rounded.ExpandMore,
+                        contentDescription = "选择画质",
+                        tint = PaperDim,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = qualityMenu,
+                    onDismissRequest = { qualityMenu = false },
+                    containerColor = InkRaised,
+                ) {
+                    TransferQuality.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    when (option) {
+                                        TransferQuality.ORIGINAL -> "原图"
+                                        TransferQuality.CAMERA_2MP -> "相机 2MP · 约 800KB"
+                                        TransferQuality.COMPRESSED -> "小图 JPG · 100–400KB"
+                                    },
+                                    color = if (option == quality) NikonYellow else Paper,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (option == quality) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            onClick = {
+                                qualityMenu = false
+                                onQuality(option)
+                            },
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(2.dp))
             Box(

@@ -34,6 +34,7 @@ class SettingsStore(context: Context) {
                 .putBoolean(KEY_SHOW_INTERVAL, false)
                 .putBoolean(KEY_SHOW_TIMER, false)
                 .putInt(KEY_LV_QUALITY, 2)
+                .putInt(KEY_BT_IMAGE_SIZE, 3)
                 .putBoolean(KEY_TOOLS_V2, true)
                 .apply()
         }
@@ -237,6 +238,7 @@ class SettingsStore(context: Context) {
         keepAliveSeconds.value = 15
         selfTimerSeconds.value = 0
         liveViewQuality.value = 2
+        btImageSize.value = 3
         focusPeaking.value = false
         gridLines.value = false
         showGrid.value = false
@@ -251,6 +253,15 @@ class SettingsStore(context: Context) {
 
         /** 0 = 流畅 (VGA), 1 = 标准 (XGA), 2 = 高画质 (XGA Fine). */
     val liveViewQuality = MutableStateFlow(prefs.getInt(KEY_LV_QUALITY, 2))
+
+    /** Bluetooth auto-receive JPEG size class for Nikon 0x9522: 3 = 2MP (~800KB), 1 = VGA (~100KB). */
+    val btImageSize = MutableStateFlow(prefs.getInt(KEY_BT_IMAGE_SIZE, 3))
+
+    fun setBtImageSize(value: Int) {
+        val safe = if (value == 1) 1 else 3
+        btImageSize.value = safe
+        prefs.edit().putInt(KEY_BT_IMAGE_SIZE, safe).apply()
+    }
     val focusPeaking = MutableStateFlow(prefs.getBoolean(KEY_PEAKING, false))
     val gridLines = MutableStateFlow(prefs.getBoolean(KEY_GRID, false))
 
@@ -282,6 +293,7 @@ class SettingsStore(context: Context) {
         showInterval.value = false
         showTimer.value = false
         liveViewQuality.value = 2
+        btImageSize.value = 3
         prefs.edit()
             .putBoolean(KEY_SHOW_GRID, false)
             .putBoolean(KEY_SHOW_PEAK, false)
@@ -290,6 +302,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_SHOW_INTERVAL, false)
             .putBoolean(KEY_SHOW_TIMER, false)
             .putInt(KEY_LV_QUALITY, 2)
+            .putInt(KEY_BT_IMAGE_SIZE, 3)
             .putBoolean(KEY_TOOLS_V3, true)
             .apply()
     }
@@ -328,6 +341,7 @@ companion object {
     private const val KEY_SELF_TIMER = "self_timer_seconds"
     private const val KEY_DELETE_LOCAL = "delete_local_copies"
     private const val KEY_LV_QUALITY = "lv_quality"
+    private const val KEY_BT_IMAGE_SIZE = "bt_image_size"
     private const val KEY_TOOLS_V2 = "tools_defaults_v2"
     private const val KEY_TOOLS_V3 = "tools_defaults_v3"
     private const val KEY_SHOW_GRID = "show_grid"

@@ -556,6 +556,9 @@ class BluetoothCameraManager private constructor(private val app: Context) {
     }
 
     private fun startAutoReceive() {
+        // Make sure the foreground service (notification + partial wake lock for screen-off
+        // receiving) is running whenever auto receive is armed.
+        BluetoothLinkService.start(app)
         if (autoJob?.isActive == true) return
         autoJob = scope.launch {
             launch { autoServerLoop() }
@@ -990,6 +993,8 @@ class BluetoothCameraManager private constructor(private val app: Context) {
         Diagnostics.log("StartAutoTransfer 0x9520/0x11 → 0x%04x".format(start.code))
         val tried = HashSet<Int>()
         var got = 0
+        // 3 = camera 2MP JPEG (~800KB on Z6II), 1 = VGA small preview (~100KB).
+        val sizeClass = com.achooluv.nikonlink.data.SettingsStore(app).btImageSize.value.coerceIn(0, 4)
         while (true) {
             val res = client.getAutoTransferList()
             if (res.code != Ptp.RESP_OK) {
@@ -1013,9 +1018,9 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                     Diagnostics.log("跳过视频 $fn")
                     continue
                 }
-                // 3 = 2MP JPEG class (SnapBridge's GetLssImage 2MP request); 1 = VGA.
+                // sizeClass configured in Settings → 传输 (3 = 2MP, 1 = VGA).
                 clearRxProgress()
-                val img = client.getLssImage(handle, 3, timeoutMs = 45_000L)
+                val img = client.getLssImage(handle, sizeClass, timeoutMs = 45_000L)
                 if (img.code != Ptp.RESP_OK) throw IOException("0x9522 返回 0x%04x".format(img.code))
                 if (img.payload.isEmpty()) throw IOException("0x9522 返回空数据")
                 Diagnostics.log(
