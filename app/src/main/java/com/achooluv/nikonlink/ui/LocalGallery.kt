@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -69,6 +70,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,8 +146,7 @@ private fun queryNikonLinkPhotos(context: Context): List<LocalPhoto> {
 
 /** Decode a clear full-resolution bitmap (sampled to ~2560 px for zooming without OOM). */
 internal fun decodeFullBitmap(context: Context, uri: Uri, maxDim: Int = 2560): Bitmap? {
-    return runCatching {
-        val source = ImageDecoder.createSource(context.contentResolver, uri)
+    fun decode(source: ImageDecoder.Source): Bitmap? = runCatching {
         ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             val w = info.size.width
             val h = info.size.height
@@ -154,6 +157,35 @@ internal fun decodeFullBitmap(context: Context, uri: Uri, maxDim: Int = 2560): B
             }
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
+    }.getOrNull()
+
+    decode(ImageDecoder.createSource(context.contentResolver, uri))?.let { return it }
+
+    // RAW (NEF / NRW) is not decodable by ImageDecoder: extract its embedded JPEG preview.
+    return runCatching {
+        val name = context.contentResolver.query(
+            uri,
+            arrayOf(MediaStore.Images.Media.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: return@runCatching null
+        val upper = name.uppercase()
+        if (!upper.endsWith(".NEF") && !upper.endsWith(".NRW")) return@runCatching null
+        val dir = java.io.File(context.cacheDir, "nef_preview").apply { mkdirs() }
+        val out = java.io.File(dir, name.substringBeforeLast('.') + "_preview.jpg")
+        if (!out.exists() || out.length() < 4096) {
+            val tmp = java.io.File(context.cacheDir, "nef_src_" + name)
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().use { o -> input.copyTo(o, 256 * 1024) }
+                } ?: return@runCatching null
+                if (com.achooluv.nikonlink.util.NefPreview.extract(tmp, out) == null) return@runCatching null
+            } finally {
+                runCatching { if (tmp.exists()) tmp.delete() }
+            }
+        }
+        decode(ImageDecoder.createSource(out))
     }.getOrNull()
 }
 
@@ -295,6 +327,7 @@ internal fun PhotoViewer(
         pageCount = { photos.size },
     )
     var chrome by remember { mutableStateOf(true) }
+    var rotations by remember { mutableStateOf(mapOf<String, Int>()) }
     val current = photos.getOrNull(pagerState.currentPage)
 
     Dialog(
@@ -309,8 +342,17 @@ internal fun PhotoViewer(
                 pageSpacing = 0.dp,
             ) { page ->
                 val photo = photos[page]
-                val bitmap by produceState<Bitmap?>(initialValue = null, photo.uri) {
+                val base by produceState<Bitmap?>(initialValue = null, photo.uri) {
                     value = withContext(Dispatchers.IO) { decodeFullBitmap(context, photo.uri) }
+                }
+                val rotation = rotations[photo.uri.toString()] ?: 0
+                val bitmap by produceState<Bitmap?>(initialValue = null, base, rotation) {
+                    val src = base
+                    value = when {
+                        src == null -> null
+                        rotation % 4 == 0 -> src
+                        else -> withContext(Dispatchers.IO) { rotateBitmap(src, rotation) }
+                    }
                 }
                 Box(
                     Modifier
@@ -367,6 +409,12 @@ internal fun PhotoViewer(
                         Text(detail, color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, maxLines = 1)
                     }
                     current?.let { photo ->
+                        IconButton(onClick = {
+                            val key = photo.uri.toString()
+                            rotations = rotations + (key to (((rotations[key] ?: 0) + 1) % 4))
+                        }) {
+                            Icon(Icons.Rounded.RotateRight, contentDescription = "旋转", tint = Color.White)
+                        }
                         IconButton(onClick = { onShare(photo) }) {
                             Icon(Icons.Rounded.Share, contentDescription = "分享", tint = Color.White)
                         }
@@ -480,198 +528,245 @@ data class CameraPreviewEntry(
     val downloading: Boolean = false,
 )
 
+internal class CameraViewerRequest(
+    val entriesState: androidx.compose.runtime.State<List<CameraPreviewEntry>>,
+    val startIndex: Int,
+    val onClose: () -> Unit,
+    val onDownload: (CameraPreviewEntry) -> Unit,
+    val onOpenFilter: (CameraPreviewEntry) -> Unit,
+)
+
+/** Full-screen camera-card photo viewer hosted by AppRoot (so system insets behave correctly). */
+internal object CameraViewerHost {
+    val request = mutableStateOf<CameraViewerRequest?>(null)
+}
+
 @Composable
-fun CameraPhotoViewer(
+internal fun CameraPhotoViewerContent(
     repo: com.achooluv.nikonlink.NikonLinkRepository,
-    entries: List<CameraPreviewEntry>,
-    startIndex: Int,
-    onClose: () -> Unit,
-    onDownload: (CameraPreviewEntry) -> Unit = {},
-    onOpenFilter: (CameraPreviewEntry) -> Unit = {},
+    request: CameraViewerRequest,
+    modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
+    val entries by request.entriesState
     val pagerState = rememberPagerState(
-        initialPage = startIndex.coerceIn(0, (entries.size - 1).coerceAtLeast(0)),
+        initialPage = request.startIndex.coerceIn(0, (entries.size - 1).coerceAtLeast(0)),
         pageCount = { entries.size },
     )
     var chrome by remember { mutableStateOf(true) }
+    var rotations by remember { mutableStateOf(mapOf<Int, Int>()) }
     val current = entries.getOrNull(pagerState.currentPage)
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize(),
-                beyondViewportPageCount = 1,
-            ) { page ->
-                val entry = entries[page]
-                val handle = entry.handle
-                val name = entry.name
-                val bitmap by produceState<Bitmap?>(initialValue = null, handle) {
-                    value = withContext(Dispatchers.IO) {
-                        val bytes = repo.thumbnail(handle)
-                        if (bytes != null) android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
-                    }
+
+    Box(modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize(),
+            beyondViewportPageCount = 1,
+        ) { page ->
+            val entry = entries.getOrNull(page) ?: return@HorizontalPager
+            val handle = entry.handle
+            val name = entry.name
+            val base by produceState<Bitmap?>(initialValue = null, handle) {
+                value = withContext(Dispatchers.IO) {
+                    val bytes = repo.thumbnail(handle)
+                    if (bytes != null) android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
                 }
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) { detectTapGestures(onTap = { chrome = !chrome }) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val bmp = bitmap
-                    if (bmp != null) {
-                        ZoomableImage(bitmap = bmp, modifier = Modifier.fillMaxSize())
-                    } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
-                            Spacer(Modifier.height(10.dp))
-                            Text(name, color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp)
-                        }
+            }
+            val rotation = rotations[handle] ?: 0
+            val bitmap by produceState<Bitmap?>(initialValue = null, base, rotation) {
+                val src = base
+                value = when {
+                    src == null -> null
+                    rotation % 4 == 0 -> src
+                    else -> withContext(Dispatchers.IO) { rotateBitmap(src, rotation) }
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) { detectTapGestures(onTap = { chrome = !chrome }) },
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = bitmap
+                if (bmp != null) {
+                    ZoomableImage(bitmap = bmp, modifier = Modifier.fillMaxSize())
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                        Spacer(Modifier.height(10.dp))
+                        Text(name, color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp)
                     }
                 }
             }
-            AnimatedVisibility(
-                visible = chrome,
-                enter = fadeIn() + slideInVertically { -it },
-                exit = fadeOut() + slideOutVertically { -it },
-                modifier = Modifier.align(Alignment.TopCenter),
+        }
+
+        // Top chrome: close + file name / position / size.
+        AnimatedVisibility(
+            visible = chrome,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0xE6000000), Color(0x00000000))))
+                    .statusBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                IconButton(onClick = request.onClose) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                }
+                Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                    Text(
+                        current?.name ?: "",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        current?.let {
+                            "${pagerState.currentPage + 1} / ${entries.size} · ${com.achooluv.nikonlink.camera.formatBytes(it.size)} · 相机缩略图"
+                        } ?: "${pagerState.currentPage + 1} / ${entries.size}",
+                        color = Color.White.copy(alpha = 0.75f),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        // Bottom action bar: rotate / download to phone / open Nikon Imaging Cloud filters.
+        AnimatedVisibility(
+            visible = chrome && current != null,
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            val entry = current
+            if (entry != null) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color(0xE6000000), Color(0x00000000))))
-                        .statusBarsPadding()
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                        .background(
+                            Brush.verticalGradient(listOf(Color(0x00000000), Color(0xCC000000), Color(0xF2000000))),
+                        )
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, top = 30.dp, bottom = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                    // Rotate 90 degrees clockwise
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color(0x38FFFFFF))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
+                            .clickable {
+                                rotations = rotations + (entry.handle to (((rotations[entry.handle] ?: 0) + 1) % 4))
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.RotateRight,
+                            contentDescription = "旋转",
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp),
+                        )
                     }
-                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                    val canDownload = !entry.imported && !entry.downloading
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(if (canDownload) Color(0x38FFFFFF) else Color(0x14FFFFFF))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
+                            .clickable(enabled = canDownload) { request.onDownload(entry) },
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when {
+                            entry.downloading -> CircularProgressIndicator(
+                                modifier = Modifier.size(17.dp),
+                                strokeWidth = 2.dp,
+                                color = NikonYellow,
+                            )
+                            entry.imported -> Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Mint,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            else -> Icon(
+                                Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
                         Text(
-                            current?.name ?: "",
-                            color = Color.White,
+                            when {
+                                entry.imported -> "已下载"
+                                entry.downloading -> "下载中…"
+                                else -> "下载"
+                            },
+                            color = when {
+                                entry.imported -> Mint
+                                entry.downloading -> NikonYellow
+                                else -> Color.White
+                            },
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            current?.let {
-                                "${pagerState.currentPage + 1} / ${entries.size} · ${com.achooluv.nikonlink.camera.formatBytes(it.size)} · 相机缩略图"
-                            } ?: "${pagerState.currentPage + 1} / ${entries.size}",
-                            color = Color.White.copy(alpha = 0.75f),
-                            fontSize = 12.sp,
-                            maxLines = 1,
                         )
                     }
-                }
-            }
-            // Bottom action bar: download to phone + jump into Nikon Imaging Cloud filters.
-            AnimatedVisibility(
-                visible = chrome && current != null,
-                enter = fadeIn() + slideInVertically { it },
-                exit = fadeOut() + slideOutVertically { it },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                val entry = current
-                if (entry != null) {
                     Row(
                         Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(listOf(Color(0x00000000), Color(0xCC000000), Color(0xF2000000))),
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(if (entry.imported) NikonYellow else Color(0x14FFFFFF))
+                            .border(
+                                1.dp,
+                                if (entry.imported) Color.Transparent else Color.White.copy(alpha = 0.12f),
+                                RoundedCornerShape(24.dp),
                             )
-                            .navigationBarsPadding()
-                            .padding(start = 16.dp, end = 16.dp, top = 30.dp, bottom = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .clickable { request.onOpenFilter(entry) },
+                        horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val canDownload = !entry.imported && !entry.downloading
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(if (canDownload) Color(0x38FFFFFF) else Color(0x14FFFFFF))
-                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
-                                .clickable(enabled = canDownload) { onDownload(entry) },
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            when {
-                                entry.downloading -> CircularProgressIndicator(
-                                    modifier = Modifier.size(17.dp),
-                                    strokeWidth = 2.dp,
-                                    color = NikonYellow,
-                                )
-                                entry.imported -> Icon(
-                                    Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = Mint,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                else -> Icon(
-                                    Icons.Rounded.Download,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                when {
-                                    entry.imported -> "已下载"
-                                    entry.downloading -> "下载中…"
-                                    else -> "下载"
-                                },
-                                color = when {
-                                    entry.imported -> Mint
-                                    entry.downloading -> NikonYellow
-                                    else -> Color.White
-                                },
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(if (entry.imported) NikonYellow else Color(0x14FFFFFF))
-                                .border(
-                                    1.dp,
-                                    if (entry.imported) Color.Transparent else Color.White.copy(alpha = 0.12f),
-                                    RoundedCornerShape(24.dp),
-                                )
-                                .clickable { onOpenFilter(entry) },
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Rounded.Palette,
-                                contentDescription = null,
-                                tint = if (entry.imported) Color.Black else Color.White.copy(alpha = 0.5f),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "云创",
-                                color = if (entry.imported) Color.Black else Color.White.copy(alpha = 0.55f),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
+                        Icon(
+                            Icons.Rounded.Palette,
+                            contentDescription = null,
+                            tint = if (entry.imported) Color.Black else Color.White.copy(alpha = 0.5f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "云创",
+                            color = if (entry.imported) Color.Black else Color.White.copy(alpha = 0.55f),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
         }
     }
+}
+
+/** Rotates [source] clockwise by [quarterTurns] × 90° (returns the same bitmap for a full turn). */
+internal fun rotateBitmap(source: Bitmap, quarterTurns: Int): Bitmap {
+    val q = ((quarterTurns % 4) + 4) % 4
+    if (q == 0) return source
+    val matrix = android.graphics.Matrix().apply { postRotate(90f * q) }
+    return runCatching { Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true) }
+        .getOrNull() ?: source
 }

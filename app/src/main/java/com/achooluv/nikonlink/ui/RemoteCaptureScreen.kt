@@ -256,7 +256,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                 .fillMaxHeight()
                 .background(Color(0xFF0C0C0E))
                 .padding(start = cutoutLeft)
-                .width(92.dp)
+                .width(104.dp)
                 .padding(vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -312,7 +312,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                     )
                     Column(
                         Modifier
-                            .width(80.dp)
+                            .width(92.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(chipBg)
                             .border(
@@ -338,16 +338,16 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                         Text(
                             control.label,
                             color = labelFg,
-                            fontSize = 10.sp,
-                            lineHeight = 12.sp,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
                             maxLines = 1,
                         )
                         Spacer(Modifier.height(1.dp))
                         Text(
                             repo.controlLabel(control),
                             color = if (!writable && !active) Color.White.copy(alpha = 0.42f) else chipFg,
-                            fontSize = 13.sp,
-                            lineHeight = 15.sp,
+                            fontSize = 14.sp,
+                            lineHeight = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false,
@@ -462,7 +462,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                 .fillMaxHeight()
                 .background(Color(0xFF0C0C0E))
                 .padding(end = cutoutRight)
-                .width(100.dp)
+                .width(116.dp)
                 .padding(vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
@@ -470,7 +470,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
             // Self-timer
             Box(
                 Modifier
-                    .size(50.dp)
+                    .size(56.dp)
                     .clip(CircleShape)
                     .background(if (selfTimer > 0) Color(0x40FFFFFF) else Color(0x22FFFFFF))
                     .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
@@ -501,9 +501,9 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
             // Shutter (iOS camera style: white ring + solid core)
             Box(
                 Modifier
-                    .size(72.dp)
+                    .size(82.dp)
                     .clip(CircleShape)
-                    .border(4.dp, if (busy) Color.White.copy(alpha = 0.4f) else Color.White, CircleShape)
+                    .border(4.5.dp, if (busy) Color.White.copy(alpha = 0.4f) else Color.White, CircleShape)
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             awaitFirstDown().also { it.consume() }
@@ -531,7 +531,7 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
             ) {
                 Box(
                     Modifier
-                        .size(46.dp)
+                        .size(64.dp)
                         .clip(CircleShape)
                         .background(if (busy) Color.White.copy(alpha = 0.35f) else Color.White),
                 )
@@ -539,12 +539,12 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
 
             // AF + tools
             Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
                     Modifier
-                        .size(52.dp)
+                        .size(58.dp)
                         .graphicsLayer {
                             scaleX = afScale
                             scaleY = afScale
@@ -571,13 +571,13 @@ fun RemoteCaptureScreen(repo: NikonLinkRepository, onExit: (() -> Unit)? = null)
                     Text(
                         "AF",
                         color = if (afPressed) Color.Black else Color.White,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }
                 Box(
                     Modifier
-                        .size(52.dp)
+                        .size(58.dp)
                         .clip(CircleShape)
                         .background(Color(0x22FFFFFF))
                         .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)

@@ -117,6 +117,9 @@ fun AppRoot(repo: NikonLinkRepository) {
     LaunchedEffect(filterImage) { if (filterImage != null) lastFilterImage = filterImage }
     LaunchedEffect(tryOnRecipe) { if (tryOnRecipe != null) lastTryOn = tryOnRecipe }
     val favoritesOnly by repo.settings.favoritesOnly.collectAsStateWithLifecycle()
+    val cameraViewer by CameraViewerHost.request
+    var lastCameraViewer by remember { mutableStateOf<CameraViewerRequest?>(null) }
+    LaunchedEffect(cameraViewer) { if (cameraViewer != null) lastCameraViewer = cameraViewer }
 
     // Turning Nikon Imaging Cloud off hides its tab and every filter entry point
     // immediately, including an open filter/try-on overlay from before.
@@ -133,6 +136,7 @@ fun AppRoot(repo: NikonLinkRepository) {
     BackHandler(enabled = activeTab != RootTab.CONNECT) { tabKey = RootTab.CONNECT.key }
     BackHandler(enabled = tryOnRecipe != null) { tryOnRecipe = null }
     BackHandler(enabled = filterImage != null) { filterImage = null }
+    BackHandler(enabled = cameraViewer != null) { CameraViewerHost.request.value = null }
 
     // Heartbeat interval is relaxed while the app is in the background.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -307,6 +311,17 @@ fun AppRoot(repo: NikonLinkRepository) {
         ) {
             Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
                 lastTryOn?.let { recipe -> TryOnScreen(recipe = recipe, onClose = { tryOnRecipe = null }) }
+            }
+        }
+
+        // Camera-card photo viewer lives at the root so its bottom action bar respects system insets.
+        AnimatedVisibility(
+            visible = cameraViewer != null,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(140)),
+        ) {
+            lastCameraViewer?.let { req ->
+                CameraPhotoViewerContent(repo = repo, request = req, modifier = Modifier.fillMaxSize())
             }
         }
     }

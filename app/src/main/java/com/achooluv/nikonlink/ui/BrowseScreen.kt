@@ -220,7 +220,7 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
     var filterMenu by remember { mutableStateOf(false) }
     var timeMenu by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf(setOf<String>()) }
-    var cameraViewerIndex by remember { mutableStateOf<Int?>(null) }
+    val viewerEntries = remember { mutableStateOf<List<CameraPreviewEntry>>(emptyList()) }
     var pendingDelete by remember { mutableStateOf<List<CameraFile>?>(null) }
     val thumbs = BrowseThumbCache.store
 
@@ -252,6 +252,22 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
     }
     val selectedItems = remember(visible, selection) {
         visible.filter { it.key in selection }
+    }
+    val makeViewerEntries: () -> List<CameraPreviewEntry> = {
+        visible.map { item ->
+            CameraPreviewEntry(
+                key = item.key,
+                handle = item.primary.handle,
+                name = item.primary.name,
+                size = item.size,
+                files = item.files,
+                imported = item.key in importedKeys,
+                downloading = item.files.any { it.handle in transferHandles },
+            )
+        }
+    }
+    LaunchedEffect(visible, importedKeys, transferHandles) {
+        viewerEntries.value = makeViewerEntries()
     }
 
     LaunchedEffect(filter, timeFilter, connected) {
@@ -455,7 +471,35 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                                 if (selection.isNotEmpty()) {
                                     selection = if (item.key in selection) selection - item.key else selection + item.key
                                 } else {
-                                    cameraViewerIndex = visible.indexOf(item).takeIf { it >= 0 }
+                                    val idx = visible.indexOf(item)
+                                    if (idx >= 0) {
+                                        viewerEntries.value = makeViewerEntries()
+                                        CameraViewerHost.request.value = CameraViewerRequest(
+                                            entriesState = viewerEntries,
+                                            startIndex = idx,
+                                            onClose = { CameraViewerHost.request.value = null },
+                                            onDownload = { entry ->
+                                                repo.download(entry.files)
+                                                android.widget.Toast.makeText(context, "已加入下载队列", android.widget.Toast.LENGTH_SHORT).show()
+                                            },
+                                            onOpenFilter = { entry ->
+                                                scope.launch {
+                                                    val target = entry.files.firstOrNull { it.kind == FileKind.JPEG } ?: entry.files.first()
+                                                    var uri = repo.imageUriFor(target)
+                                                    if (uri == null) {
+                                                        // RAW-only / NEF without JPG sibling: use the embedded preview.
+                                                        uri = entry.files.firstOrNull { it.kind == FileKind.RAW }?.let { repo.filterImageUriFor(it) }
+                                                    }
+                                                    if (uri == null) {
+                                                        android.widget.Toast.makeText(context, "请先下载照片到本机", android.widget.Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        CameraViewerHost.request.value = null
+                                                        onFilterImage(uri)
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             },
                             onLongClick = {
@@ -605,44 +649,6 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
             }
         }
 
-        cameraViewerIndex?.let { idx ->
-            CameraPhotoViewer(
-                repo = repo,
-                entries = visible.map { item ->
-                    CameraPreviewEntry(
-                        key = item.key,
-                        handle = item.primary.handle,
-                        name = item.primary.name,
-                        size = item.size,
-                        files = item.files,
-                        imported = item.key in importedKeys,
-                        downloading = item.files.any { it.handle in transferHandles },
-                    )
-                },
-                startIndex = idx,
-                onClose = { cameraViewerIndex = null },
-                onDownload = { entry ->
-                    repo.download(entry.files)
-                    android.widget.Toast.makeText(context, "已加入下载队列", android.widget.Toast.LENGTH_SHORT).show()
-                },
-                onOpenFilter = { entry ->
-                    scope.launch {
-                        val target = entry.files.firstOrNull { it.kind == FileKind.JPEG } ?: entry.files.first()
-                        var uri = repo.imageUriFor(target)
-                        if (uri == null) {
-                            // RAW-only / NEF without JPG sibling: use the embedded preview.
-                            uri = entry.files.firstOrNull { it.kind == FileKind.RAW }?.let { repo.filterImageUriFor(it) }
-                        }
-                        if (uri == null) {
-                            android.widget.Toast.makeText(context, "请先下载照片到本机", android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
-                            cameraViewerIndex = null
-                            onFilterImage(uri)
-                        }
-                    }
-                },
-            )
-        }
     }
 }
 

@@ -264,8 +264,9 @@ fun ConnectScreen(
                             ble.disconnect()
                         },
                         onResumeReceive = {
+                            // Restore the persistent BLE link (also resumes GPS geotagging) and auto receive.
                             bt.setAutoReceive(true)
-                            ble.reconnectNow()
+                            ble.setEnabled(true)
                         },
                     )
                     LinkMode.AP, LinkMode.STA -> WifiSection(
@@ -576,11 +577,9 @@ private fun RecentBtPhotos(images: List<com.achooluv.nikonlink.geo.BtSavedImage>
                 ) {
                     value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         runCatching {
-                            context.contentResolver.loadThumbnail(
-                                android.net.Uri.parse(image.uri),
-                                android.util.Size(240, 240),
-                                null,
-                            )
+                            // Decode the received 2MP JPG itself at thumbnail resolution so the
+                            // "最近收到" strip stays sharp instead of using MediaStore's tiny thumb.
+                            decodeFullBitmap(context, android.net.Uri.parse(image.uri), 480)
                         }.getOrNull()
                     }
                 }

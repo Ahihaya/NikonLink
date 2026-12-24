@@ -238,7 +238,7 @@ class NikonBleManager private constructor(private val app: Context) {
         stopLocationUpdates()
         closeActiveSession()
         _state.update {
-            it.copy(phase = BlePhase.Idle, enabled = false, message = "已断开蓝牙定位")
+            it.copy(phase = BlePhase.Idle, enabled = false, message = "已断开蓝牙")
         }
     }
 
@@ -264,6 +264,12 @@ class NikonBleManager private constructor(private val app: Context) {
     }
 
     val isSessionOpen: Boolean get() = activeSession?.isOpen == true
+
+    /** Drops a stale/idle GATT link without changing the saved pairing or enabled flag. */
+    fun closeStaleSession(reason: String = "BLE 空闲连接已断开") {
+        closeActiveSession()
+        _state.update { it.copy(phase = BlePhase.Idle, message = reason) }
+    }
 
     /**
      * Drops the GATT link after CONNECTION_ESTABLISHMENT(0x02) has been written so the

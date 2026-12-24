@@ -114,6 +114,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
     @Volatile private var autoScanCallback: ScanCallback? = null
     /** True while Wi-Fi is connected/transferring: BLE scanning would steal 2.4 GHz throughput. */
     /** Listen window per cycle; between windows the scanner is stopped to save battery. */
+    private val POLL_INTERVAL_MS = 2_500L
     private val SCAN_WINDOW_MS = 8_000L
     private val SCAN_REST_MS = 8_000L
 
@@ -637,15 +638,27 @@ class BluetoothCameraManager private constructor(private val app: Context) {
         }
     }
 
+    /**
+     * Low-power standby for Bluetooth auto-receive.
+     *
+     * Preferred state: one persistent, authenticated BLE connection (far cheaper than
+     * continuous scanning, and it keeps GPS geotagging alive). While connected we poll the
+     * LSS control point 0x2008 every few seconds: low nibble = time-sync request, high
+     * nibble = the camera asks to establish a transfer connection (photos were marked).
+     * On a connection request we run the usual handover (write 0x2005=0x02, drop BLE, wait
+     * for the camera's Classic Bluetooth dial-in, pull the 2MP JPGs) and then reconnect BLE.
+     *
+     * Only when no BLE link can be kept (camera off / asleep / out of range) do we fall
+     * back to short, duty-cycled advertisement scans to catch "off with pictures" adverts.
+     */
     private suspend fun autoAdvertLoop() {
         val ad = adapter ?: return
         while (currentCoroutineContext().isActive && _state.value.autoReceive) {
             if (wifiHold) {
-                // Wi-Fi (camera hotspot / router) is active: keep the radio quiet.
                 delay(800)
                 continue
             }
-            if (!ad.isEnabled) {
+            if (!runCatching { ad.isEnabled }.getOrDefault(false)) {
                 delay(2000)
                 continue
             }
@@ -658,65 +671,124 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 delay(1200)
                 continue
             }
-            val scanner = ad.bluetoothLeScanner
-            if (scanner == null) {
-                delay(2000)
-                continue
-            }
-            val hit = CompletableDeferred<Pair<BluetoothDevice, Int>>()
-            val cb = object : ScanCallback() {
-                override fun onScanResult(callbackType: Int, result: ScanResult?) {
-                    val r = result ?: return
-                    val man = r.scanRecord?.manufacturerSpecificData?.get(NikonBleUuids.NIKON_COMPANY_ID) ?: return
-                    if (man.size < 5) return
-                    if (!man.copyOfRange(0, 4).contentEquals(id8.copyOf(4))) return
-                    val flags = man[4].toInt() and 0xFF
-                    Diagnostics.log("自动接收扫描：相机广播 flags=0x%02x rssi=${r.rssi}".format(flags))
-                    if (flags and 0x02 != 0 && !hit.isCompleted) hit.complete(r.device to flags)
-                }
 
-                override fun onScanFailed(errorCode: Int) {
-                    if (!hit.isCompleted) hit.completeExceptionally(IOException("BLE 扫描失败 $errorCode"))
+            // 1) Persistent BLE standby: no scanning, just poll the control point.
+            if (ble.isSessionOpen) {
+                var failures = 0
+                var transferRequested = false
+                while (currentCoroutineContext().isActive && _state.value.autoReceive &&
+                    !wifiHold && !_state.value.busy && !sessionMutex.isLocked
+                ) {
+                    val cp = runCatching { ble.readBle(NikonBleUuids.NOT1, timeoutMs = 2_500L) }.getOrNull()
+                    if (cp == null) {
+                        failures++
+                        if (failures >= 2) break
+                        delay(800)
+                        continue
+                    }
+                    failures = 0
+                    if (cp.size >= 2) {
+                        var v = (cp[0].toInt() and 0xFF) or ((cp[1].toInt() and 0xFF) shl 8)
+                        if (v and 0xF != 0) {
+                            // Camera asked for a time sync (low nibble).
+                            runCatching { ble.writeBle(NikonBleUuids.TIME, nikonCurrentTimePayload(), 2000) }
+                            v = v and 0xF.inv()
+                            runCatching {
+                                ble.writeBle(
+                                    NikonBleUuids.NOT1,
+                                    byteArrayOf((v and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte()),
+                                    2000,
+                                )
+                            }
+                            Diagnostics.log("持久连接：已按相机请求同步时间")
+                        }
+                        if (((v ushr 8) and 0xF) != 0) {
+                            Diagnostics.log("持久连接：相机请求建立传输连接（0x2008=0x%04x）".format(v))
+                            transferRequested = true
+                            break
+                        }
+                    }
+                    delay(POLL_INTERVAL_MS)
                 }
-            }
-            autoScanCallback = cb
-            val filters = listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(NikonBleUuids.SERVICE)).build())
-            val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER).build()
-            val started = runCatching {
-                scanner.startScan(filters, settings, cb)
-                true
-            }.getOrDefault(false)
-            if (!started) {
-                autoScanCallback = null
-                delay(3000)
+                if (transferRequested) {
+                    if (!sessionMutex.isLocked && !_state.value.busy && _state.value.autoReceive) {
+                        sessionMutex.withLock { viaBleAuto(null, 0x02) }
+                    }
+                    delay(1200)
+                    continue
+                }
+                // Link dropped, paused or Wi-Fi took over: drop the stale session and retry.
+                runCatching { ble.closeStaleSession() }
+                delay(600)
                 continue
             }
-            try {
-                // Duty-cycled listening: scan in short windows and rest in between so the
-                // BLE radio is not running non-stop (battery), while still catching the
-                // camera's periodic "marked photos" advertisement.
-                var res: Pair<BluetoothDevice, Int>? = null
-                val deadline = System.currentTimeMillis() + SCAN_WINDOW_MS
-                while (res == null && !wifiHold && currentCoroutineContext().isActive && System.currentTimeMillis() < deadline) {
-                    res = withTimeoutOrNull(500L) { hit.await() }
-                }
-                autoScanCallback = null
-                runCatching { scanner.stopScan(cb) }
-                val found = res
-                if (found != null && !wifiHold && !sessionMutex.isLocked && _state.value.autoReceive) {
-                    sessionMutex.withLock { viaBleAuto(found.first, found.second) }
+
+            // 2) Not connected: one short low-power scan window.
+            val hit = scanAdvertWindow(ad, id8)
+            if (hit != null) {
+                val flags = hit.second
+                if (flags and 0x02 != 0) {
+                    // Camera advertises pending photos (awake or deep sleep with Send while off).
+                    sessionMutex.withLock { viaBleAuto(hit.first, flags) }
+                    delay(1200)
                 } else {
-                    delay(if (wifiHold) 800 else SCAN_REST_MS)
+                    // Camera is awake with nothing pending: open a persistent BLE standby link.
+                    val ok = runCatching { ble.ensureBleSession(15_000L) }.getOrDefault(false)
+                    if (!ok) delay(SCAN_REST_MS)
                 }
-            } catch (e: Exception) {
-                autoScanCallback = null
-                runCatching { scanner.stopScan(cb) }
-                Diagnostics.log("自动接收 BLE 扫描异常：${e.message}")
-                delay(3000)
+            } else {
+                // Nothing heard: try a direct reconnect, then rest before the next window.
+                val ok = runCatching { ble.ensureBleSession(12_000L) }.getOrDefault(false)
+                if (!ok) delay(SCAN_REST_MS)
             }
         }
     }
 
+    /** One low-power scan window; returns the first advert of our camera (device + flags) or null. */
+    private suspend fun scanAdvertWindow(ad: BluetoothAdapter, id8: ByteArray): Pair<BluetoothDevice, Int>? {
+        val scanner = ad.bluetoothLeScanner ?: return null
+        val hit = CompletableDeferred<Pair<BluetoothDevice, Int>>()
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult?) {
+                val r = result ?: return
+                val man = r.scanRecord?.manufacturerSpecificData?.get(NikonBleUuids.NIKON_COMPANY_ID) ?: return
+                if (man.size < 5) return
+                if (!man.copyOfRange(0, 4).contentEquals(id8.copyOf(4))) return
+                val flags = man[4].toInt() and 0xFF
+                Diagnostics.log("自动接收扫描：相机广播 flags=0x%02x rssi=${r.rssi}".format(flags))
+                if (!hit.isCompleted) hit.complete(r.device to flags)
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                if (!hit.isCompleted) hit.completeExceptionally(IOException("BLE 扫描失败 $errorCode"))
+            }
+        }
+        autoScanCallback = cb
+        val filters = listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(NikonBleUuids.SERVICE)).build())
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER).build()
+        val started = runCatching {
+            scanner.startScan(filters, settings, cb)
+            true
+        }.getOrDefault(false)
+        if (!started) {
+            autoScanCallback = null
+            return null
+        }
+        return try {
+            var res: Pair<BluetoothDevice, Int>? = null
+            val deadline = System.currentTimeMillis() + SCAN_WINDOW_MS
+            while (res == null && !wifiHold && currentCoroutineContext().isActive && System.currentTimeMillis() < deadline) {
+                res = withTimeoutOrNull(500L) { hit.await() }
+            }
+            res
+        } catch (e: Exception) {
+            Diagnostics.log("自动接收 BLE 扫描异常：${e.message}")
+            null
+        } finally {
+            autoScanCallback = null
+            runCatching { scanner.stopScan(cb) }
+        }
+    }
     private suspend fun wakeCamera(device: BluetoothDevice) {
         val touched = CompletableDeferred<Unit>()
         val g = runCatching {
@@ -763,13 +835,14 @@ class BluetoothCameraManager private constructor(private val app: Context) {
         }
     }
 
-    private suspend fun viaBleAuto(device: BluetoothDevice, initialFlags: Int) {
+    private suspend fun viaBleAuto(device: BluetoothDevice?, initialFlags: Int) {
         try {
             var flags = initialFlags
             if (flags and 0x01 != 0) {
+                val target = device ?: throw IOException("相机处于休眠，缺少蓝牙设备信息")
                 _state.update { it.copy(busy = true, message = "相机正在休眠，先唤醒相机…") }
                 Diagnostics.log("相机广播 0x%02x 处于休眠，尝试唤醒".format(flags))
-                wakeCamera(device)
+                wakeCamera(target)
                 val awake = waitForAwakeFlags(100_000L) ?: throw IOException("相机没有从睡眠中醒来")
                 Diagnostics.log("相机已醒，广播 0x%02x".format(awake))
                 flags = awake
