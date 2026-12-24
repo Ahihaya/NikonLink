@@ -155,6 +155,9 @@ fun AppRoot(repo: NikonLinkRepository) {
         .collectAsStateWithLifecycle(initialValue = false)
     val connected by repo.state.map { it is ConnState.Connected }.distinctUntilChanged()
         .collectAsStateWithLifecycle(initialValue = false)
+    // Pause BLE auto-receive scanning while Wi-Fi is connected or bytes are moving.
+    LaunchedEffect(connected, transferring) { btCameraManager.setWifiHold(connected || transferring) }
+
     val activity = LocalContext.current as? Activity
     val keepAwake = transferring || (activeTab == RootTab.REMOTE && connected)
     val remoteFullScreen = activeTab == RootTab.REMOTE && connected

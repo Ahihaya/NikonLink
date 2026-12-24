@@ -5,8 +5,8 @@ import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
@@ -23,24 +23,30 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,10 +56,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,6 +100,7 @@ private val PARAM_LABELS = listOf(
 )
 
 /** Full-screen filter preview for one already-downloaded photo. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FilterPreviewScreen(
     imageUri: android.net.Uri,
@@ -110,7 +119,9 @@ fun FilterPreviewScreen(
     var currentParams by remember { mutableStateOf<Map<String, String>?>(null) }
     var mainImage by remember { mutableStateOf<Bitmap?>(null) }
     var thumbSource by remember { mutableStateOf<Bitmap?>(null) }
-    var index by remember { mutableIntStateOf(0) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var showParams by remember { mutableStateOf(false) }
 
     val favorites by CloudUiCache.favorites
     val paramsCache = remember { mutableStateMapOf<String, Map<String, String>>() }
@@ -120,7 +131,26 @@ fun FilterPreviewScreen(
     // pile up full-resolution bitmaps.
     val mainRenderLock = remember { Mutex() }
 
-    val filters = catalog.orEmpty()
+    // Favourites come first (in the order they were starred), then the rest by date;
+    // the search box filters over name / display name / author.
+    val filters = remember(catalog, favorites, favoritesOnly, query) {
+        val all = catalog.orEmpty()
+        val favs = favorites.mapNotNull { id -> all.firstOrNull { it.id == id } }
+        val base = if (favoritesOnly) {
+            favs
+        } else {
+            favs + all.sortedByDescending { it.date }.filter { r -> favorites.none { it == r.id } }
+        }
+        val q = query.trim()
+        if (q.isEmpty()) {
+            base
+        } else {
+            base.filter {
+                it.name.contains(q, true) || it.displayName.contains(q, true) || it.author.contains(q, true)
+            }
+        }
+    }
+    val index = filters.indexOfFirst { it.id == selectedId }.let { if (it < 0) 0 else it }
     val current = filters.getOrNull(index)
     val pageCount = ((filters.size + GROUP_SIZE - 1) / GROUP_SIZE).coerceAtLeast(1)
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { pageCount })
@@ -128,20 +158,26 @@ fun FilterPreviewScreen(
     LaunchedEffect(Unit) {
         val favoriteOrder = CloudCatalog.loadFavoriteOrder(context)
         CloudUiCache.favorites.value = favoriteOrder
-        val all = CloudCatalog.loadCached(context).orEmpty()
-        val list = if (favoritesOnly) {
-            favoriteOrder.mapNotNull { id -> all.firstOrNull { it.id == id } }
-        } else {
-            all.sortedByDescending { it.date }
-        }
-        catalog = list
+        catalog = CloudCatalog.loadCached(context).orEmpty()
         val image = RecipeFilter.decode(context, imageUri, 1800)
         source = image
         if (image == null) {
             loadError = "图片读取失败，可能已被移动或删除"
-        } else if (list.isEmpty()) {
-            loadError = if (favoritesOnly) "还没有收藏滤镜，去云创页收藏后再来" else "请先在云创页刷新滤镜"
         }
+    }
+
+    // Keep the selection valid while favourites reorder or the search text changes.
+    LaunchedEffect(filters) {
+        if (filters.isEmpty()) {
+            selectedId = null
+        } else if (filters.none { it.id == selectedId }) {
+            selectedId = filters.first().id
+        }
+    }
+    // Follow the selected filter's page; when a search shrinks the list, clamp back.
+    LaunchedEffect(index, pageCount) {
+        val target = (index / GROUP_SIZE).coerceIn(0, pageCount - 1)
+        if (pagerState.currentPage != target) pagerState.animateScrollToPage(target)
     }
 
     LaunchedEffect(source) {
@@ -310,7 +346,18 @@ fun FilterPreviewScreen(
                     modifier = Modifier.padding(24.dp),
                     textAlign = TextAlign.Center,
                 )
-                source == null -> CircularProgressIndicator(color = NikonYellow)
+                source == null || catalog == null -> CircularProgressIndicator(color = NikonYellow)
+                filters.isEmpty() -> Text(
+                    when {
+                        favoritesOnly -> "还没有收藏滤镜，去云创页收藏后再来"
+                        query.isNotBlank() -> "没有匹配「${query.trim()}」的滤镜"
+                        else -> "请先在云创页刷新滤镜"
+                    },
+                    color = PaperDim,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(24.dp),
+                    textAlign = TextAlign.Center,
+                )
                 paramsError != null -> Text(
                     paramsError!!,
                     color = PaperDim,
@@ -334,23 +381,80 @@ fun FilterPreviewScreen(
             }
         }
 
-        if (filters.isNotEmpty() && source != null && loadError == null) {
-            FilterGroupPager(
-                filters = filters,
-                selectedIndex = index,
-                thumbCache = thumbCache,
-                pagerState = pagerState,
-                pageCount = pageCount,
-                onSelect = { selected -> index = selected },
-            )
+        if (source != null && loadError == null) {
+            // Search: favourites are listed first, then the rest of the catalog.
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0x1FFFFFFF))
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = PaperDim, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Box(Modifier.weight(1f)) {
+                        if (query.isEmpty()) {
+                            Text("搜索滤镜 / 作者", color = PaperDim, fontSize = 13.sp)
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = Paper, fontSize = 13.sp),
+                            cursorBrush = SolidColor(NikonYellow),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "清空搜索", tint = PaperDim, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
 
-            ParameterStrip(currentParams, paramsError, Modifier.weight(1f))
+            if (filters.isNotEmpty()) {
+                FilterGroupPager(
+                    filters = filters,
+                    selectedIndex = index,
+                    thumbCache = thumbCache,
+                    pagerState = pagerState,
+                    pageCount = pageCount,
+                    onSelect = { selected -> selectedId = filters.getOrNull(selected)?.id },
+                )
+            }
+
+            Spacer(Modifier.weight(1f))
 
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // "当前参数" lives behind this icon now, leaving room for the filter tiles.
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(InkCard)
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape)
+                        .clickable { showParams = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Tune,
+                        contentDescription = "当前参数",
+                        tint = if (paramsError != null) Ember else Paper,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
                 Box(
                     Modifier
                         .weight(1f)
@@ -405,12 +509,71 @@ fun FilterPreviewScreen(
                 ) { Text(if (saving) "保存中…" else "保存 JPEG", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
             }
             Text(
-                "点击切换滤镜 · 收藏后自动同步云创",
+                "点击切换滤镜 · 收藏的滤镜排在最前",
                 color = NikonLinkTheme.colors.dim,
                 fontSize = 10.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
             )
+        }
+    }
+
+    if (showParams) {
+        ModalBottomSheet(
+            onDismissRequest = { showParams = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = InkRaised,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, bottom = 30.dp),
+            ) {
+                Text("当前参数", color = Paper, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    current?.displayName ?: "",
+                    color = PaperDim,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(14.dp))
+                when {
+                    paramsError != null -> Text(paramsError!!, color = Ember, fontSize = 13.sp)
+                    currentParams == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = NikonYellow)
+                        Spacer(Modifier.width(8.dp))
+                        Text("参数加载中…", color = PaperDim, fontSize = 13.sp)
+                    }
+                    else -> {
+                        val shown = PARAM_LABELS.mapNotNull { (key, label) ->
+                            currentParams?.get(key)?.let { raw ->
+                                val value = if (raw == "-" || raw.equals("gamma", true)) "默认" else raw
+                                label to value
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            shown.forEach { (label, value) ->
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(InkCard)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("$label ", color = PaperDim, fontSize = 11.sp)
+                                    Text(value, color = Paper, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -443,34 +606,34 @@ private fun FilterGroupPager(
             pageSpacing = 0.dp,
             modifier = Modifier.fillMaxWidth().height(tileHeight * 2 + 6.dp),
         ) { page ->
-        val start = page * GROUP_SIZE
-        Column(
-            Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (row in 0 until GROUP_ROWS) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    for (col in 0 until GROUP_COLUMNS) {
-                        val i = start + row * GROUP_COLUMNS + col
-                        if (i < filters.size) {
-                            val recipe = filters[i]
-                            FilterTile(
-                                recipe = recipe,
-                                bitmap = thumbCache[recipe.id],
-                                selected = i == selectedIndex,
-                                onClick = { onSelect(i) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        } else {
-                            Spacer(Modifier.weight(1f))
+            val start = page * GROUP_SIZE
+            Column(
+                Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (row in 0 until GROUP_ROWS) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (col in 0 until GROUP_COLUMNS) {
+                            val i = start + row * GROUP_COLUMNS + col
+                            if (i < filters.size) {
+                                val recipe = filters[i]
+                                FilterTile(
+                                    recipe = recipe,
+                                    bitmap = thumbCache[recipe.id],
+                                    selected = i == selectedIndex,
+                                    onClick = { onSelect(i) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }
             }
-        }
         }
     }
 }
@@ -521,58 +684,6 @@ private fun FilterTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ParameterStrip(params: Map<String, String>?, error: String?, modifier: Modifier = Modifier) {
-    Column(
-        modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 2.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("当前参数", color = NikonYellow, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
-            if (error != null) Text(error, color = Ember, fontSize = 9.sp)
-        }
-        if (params == null) {
-            Text("参数加载中…", color = PaperDim, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
-        } else {
-            val shown = PARAM_LABELS.mapNotNull { (key, label) ->
-                params[key]?.let { raw ->
-                    val value = if (raw == "-" || raw.equals("gamma", true)) "默认" else raw
-                    label to value
-                }
-            }
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(top = 4.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    shown.forEach { (label, value) ->
-                        Row(
-                            Modifier
-                                .clip(endfieldCut(7.dp))
-                                .background(InkCard)
-                                .padding(horizontal = 7.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("$label ", color = PaperDim, fontSize = 8.sp)
-                            Text(value, color = Paper, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
         }
     }
 }

@@ -112,6 +112,15 @@ class BluetoothCameraManager private constructor(private val app: Context) {
     private val sessionMutex = Mutex()
     @Volatile private var idleServer: BluetoothServerSocket? = null
     @Volatile private var autoScanCallback: ScanCallback? = null
+    /** True while Wi-Fi is connected/transferring: BLE scanning would steal 2.4 GHz throughput. */
+    @Volatile private var wifiHold = false
+
+    fun setWifiHold(hold: Boolean) {
+        wifiHold = hold
+        if (hold) {
+            autoScanCallback?.let { cb -> runCatching { adapter?.bluetoothLeScanner?.stopScan(cb) } }
+        }
+    }
 
     init {
         if (_state.value.autoReceive && ble.state.value.saved) startAutoReceive()
@@ -618,6 +627,11 @@ class BluetoothCameraManager private constructor(private val app: Context) {
     private suspend fun autoAdvertLoop() {
         val ad = adapter ?: return
         while (currentCoroutineContext().isActive && _state.value.autoReceive) {
+            if (wifiHold) {
+                // Wi-Fi (camera hotspot / router) is active: keep the radio quiet.
+                delay(800)
+                continue
+            }
             if (!ad.isEnabled) {
                 delay(2000)
                 continue
@@ -665,11 +679,18 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 continue
             }
             try {
-                val res = withTimeoutOrNull(300_000L) { hit.await() }
+                var res: Pair<BluetoothDevice, Int>? = null
+                val deadline = System.currentTimeMillis() + 300_000L
+                while (res == null && !wifiHold && currentCoroutineContext().isActive && System.currentTimeMillis() < deadline) {
+                    res = withTimeoutOrNull(1000L) { hit.await() }
+                }
                 autoScanCallback = null
                 runCatching { scanner.stopScan(cb) }
-                if (res != null && !sessionMutex.isLocked && _state.value.autoReceive) {
-                    sessionMutex.withLock { viaBleAuto(res.first, res.second) }
+                val found = res
+                if (found != null && !wifiHold && !sessionMutex.isLocked && _state.value.autoReceive) {
+                    sessionMutex.withLock { viaBleAuto(found.first, found.second) }
+                } else if (wifiHold) {
+                    delay(800)
                 }
             } catch (e: Exception) {
                 autoScanCallback = null

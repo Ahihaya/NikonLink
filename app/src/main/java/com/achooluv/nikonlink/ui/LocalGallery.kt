@@ -50,6 +50,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -468,9 +471,13 @@ internal fun ZoomableImage(bitmap: Bitmap, modifier: Modifier = Modifier) {
 
 /** In-app zoomable preview for files still on the camera card (uses camera thumbnails). */
 data class CameraPreviewEntry(
+    val key: String,
     val handle: Int,
     val name: String,
     val size: Long,
+    val files: List<com.achooluv.nikonlink.camera.CameraFile> = emptyList(),
+    val imported: Boolean = false,
+    val downloading: Boolean = false,
 )
 
 @Composable
@@ -479,6 +486,8 @@ fun CameraPhotoViewer(
     entries: List<CameraPreviewEntry>,
     startIndex: Int,
     onClose: () -> Unit,
+    onDownload: (CameraPreviewEntry) -> Unit = {},
+    onOpenFilter: (CameraPreviewEntry) -> Unit = {},
 ) {
     val context = LocalContext.current
     val pagerState = rememberPagerState(
@@ -497,7 +506,9 @@ fun CameraPhotoViewer(
                 modifier = Modifier.fillMaxSize(),
                 beyondViewportPageCount = 1,
             ) { page ->
-                val (handle, name) = entries[page].let { it.handle to it.name }
+                val entry = entries[page]
+                val handle = entry.handle
+                val name = entry.name
                 val bitmap by produceState<Bitmap?>(initialValue = null, handle) {
                     value = withContext(Dispatchers.IO) {
                         val bytes = repo.thumbnail(handle)
@@ -560,15 +571,96 @@ fun CameraPhotoViewer(
                     }
                 }
             }
-            Text(
-                "双指缩放 · 左右滑动切换",
-                color = Color.White.copy(alpha = if (chrome) 0.55f else 0f),
-                fontSize = 11.sp,
+            // Bottom glass action bar: download to phone + jump into Nikon Imaging Cloud filters.
+            AnimatedVisibility(
+                visible = chrome && current != null,
+                enter = fadeIn() + slideInVertically { it },
+                exit = fadeOut() + slideOutVertically { it },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 16.dp),
-            )
+                    .padding(bottom = 18.dp),
+            ) {
+                val entry = current
+                if (entry != null) {
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(Color(0xE61C1C1E))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(26.dp))
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val canDownload = !entry.imported && !entry.downloading
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable(enabled = canDownload) { onDownload(entry) }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            when {
+                                entry.downloading -> CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = NikonYellow,
+                                )
+                                entry.imported -> Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Mint,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                else -> Icon(
+                                    Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                when {
+                                    entry.imported -> "已下载"
+                                    entry.downloading -> "下载中…"
+                                    else -> "下载"
+                                },
+                                color = when {
+                                    entry.imported -> Mint
+                                    entry.downloading -> NikonYellow
+                                    else -> Color.White
+                                },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                        Box(Modifier.width(1.dp).height(22.dp).background(Color.White.copy(alpha = 0.14f)))
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable { onOpenFilter(entry) }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Rounded.Palette,
+                                contentDescription = null,
+                                tint = if (entry.imported) NikonYellow else Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "云创",
+                                color = if (entry.imported) NikonYellow else Color.White.copy(alpha = 0.45f),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -175,7 +175,7 @@ object CloudCatalog {
     }
 
     private fun decodeSmall(bytes: ByteArray): Bitmap? =
-        com.achooluv.nikonlink.util.BitmapDecoding.sampledBytes(bytes, 240)
+        com.achooluv.nikonlink.util.BitmapDecoding.sampledBytes(bytes, 720)
 
     suspend fun loadCover(context: Context, recipe: CloudRecipe): Bitmap? = withContext(Dispatchers.IO) {
         val dir = File(context.filesDir, "cloud_covers").apply { mkdirs() }

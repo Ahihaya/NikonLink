@@ -258,9 +258,9 @@ fun CloudScreen(onTry: (CloudRecipe) -> Unit) {
                 columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
                 state = state,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 140.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 140.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 items(
                     count = visible.size,
@@ -281,7 +281,7 @@ fun CloudScreen(onTry: (CloudRecipe) -> Unit) {
                             val loaded = CloudCatalog.loadCover(context, recipe)
                             if (loaded != null) {
                                 covers[recipe.id] = loaded
-                                if (covers.size > 60) {
+                                if (covers.size > 36) {
                                     val visibleIds = visible.mapTo(HashSet()) { r -> r.id }
                                     covers.keys.firstOrNull { key -> key !in visibleIds }?.let { key -> covers.remove(key) }
                                 }
