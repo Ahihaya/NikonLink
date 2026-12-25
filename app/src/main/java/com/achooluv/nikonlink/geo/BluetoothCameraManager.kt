@@ -548,6 +548,26 @@ class BluetoothCameraManager private constructor(private val app: Context) {
         }
     }
 
+    /** Called when the user unpairs the camera: stop every Bluetooth transfer loop. */
+    internal fun onUnpaired() {
+        stopAutoReceive()
+        autoDownloadJob?.cancel()
+        closeSpp()
+        BluetoothLinkService.stop(app)
+        _state.update {
+            it.copy(
+                phase = BtLinkPhase.Idle,
+                sppConnected = false,
+                bleConnected = false,
+                autoReceive = false,
+                autoTransfer = false,
+                remoteActive = false,
+                busy = false,
+                message = "已解除配对，请重新配对相机",
+            )
+        }
+    }
+
     /** Starts the background receiver only when the user has not paused it. */
     fun ensureAutoReceiveStarted() {
         if (prefs.getBoolean(KEY_AUTO_RECEIVE, true) && autoJob?.isActive != true) {
@@ -713,6 +733,16 @@ class BluetoothCameraManager private constructor(private val app: Context) {
             val id8 = ble.pairedDeviceId8()
             if (id8 == null) {
                 delay(2000)
+                continue
+            }
+            // Pairing/scanning owns the radio: stay completely out of its way, otherwise
+            // background connects write to the PAIR characteristic and break the handshake.
+            if (ble.pairingInProgress ||
+                ble.state.value.phase == BlePhase.Pairing ||
+                ble.state.value.phase == BlePhase.Bonding ||
+                ble.state.value.phase == BlePhase.Scanning
+            ) {
+                delay(700)
                 continue
             }
             if (sessionMutex.isLocked || _state.value.busy) {
@@ -915,69 +945,95 @@ class BluetoothCameraManager private constructor(private val app: Context) {
             }
             runCatching { idleServer?.close() }
             idleServer = null
-            if (!ble.ensureBleSession()) throw IOException("BLE 连接失败：${ble.state.value.message}")
-            // Read-modify-write the LSS control point: answer pending time request and
-            // clear the connection-request bit, as SnapBridge's BLE session does.
-            val cp = ble.readBle(NikonBleUuids.NOT1, 2_000)
-            if (cp != null && cp.size >= 2) {
-                var v = (cp[0].toInt() and 0xFF) or ((cp[1].toInt() and 0xFF) shl 8)
-                Diagnostics.log("0x2008 控制点 raw=0x%04x".format(v))
-                if (v and 0xF != 0) {
-                    val st = ble.writeBle(NikonBleUuids.TIME, nikonCurrentTimePayload(), 2000)
-                    Diagnostics.log("按相机请求同步时间 status=$st")
-                    v = v and 0xF.inv()
-                    ble.writeBle(
-                        NikonBleUuids.NOT1,
-                        byteArrayOf((v and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte()),
-                        2000,
+            var lastError: Exception? = null
+            for (attempt in 1..2) {
+                try {
+                    if (!ble.isSessionOpen && !ble.ensureBleSession(15_000L)) {
+                        throw IOException("BLE 连接失败：${ble.state.value.message}")
+                    }
+                    // Read-modify-write the LSS control point: answer pending time request and
+                    // clear the connection-request bit, as SnapBridge's BLE session does.
+                    val cp = ble.readBle(NikonBleUuids.NOT1, 2_000)
+                    if (cp != null && cp.size >= 2) {
+                        var v = (cp[0].toInt() and 0xFF) or ((cp[1].toInt() and 0xFF) shl 8)
+                        Diagnostics.log("0x2008 控制点 raw=0x%04x".format(v))
+                        if (v and 0xF != 0) {
+                            val st = ble.writeBle(NikonBleUuids.TIME, nikonCurrentTimePayload(), 2000)
+                            Diagnostics.log("按相机请求同步时间 status=$st")
+                            v = v and 0xF.inv()
+                            ble.writeBle(
+                                NikonBleUuids.NOT1,
+                                byteArrayOf((v and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte()),
+                                2000,
+                            )
+                        }
+                        if (((v ushr 8) and 0xF) != 0) {
+                            v = v and (0xF shl 8).inv()
+                            val st = ble.writeBle(
+                                NikonBleUuids.NOT1,
+                                byteArrayOf((v and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte()),
+                                2000,
+                            )
+                            Diagnostics.log("清除连接请求位 status=$st")
+                        }
+                    }
+                    val power = ble.readBle(NikonBleUuids.POWER_CONTROL, 2000)
+                    val feature = NikonLssFeature.parse(ble.readBle(NikonBleUuids.FEATURE, 2500)) ?: ble.state.value.feature
+                    val cfg = parseConnectionConfig(ble.readBle(NikonBleUuids.CONFIG, 2500))
+                    val coop = feature?.hasBtcCooperation == true
+                    Diagnostics.log(
+                        "待传会话参数：power=${power?.hex()} spp=${cfg.sppMaxDataLength} coop=$coop wifi=${cfg.hasWifi} bt=${cfg.hasBt}",
                     )
-                }
-                if (((v ushr 8) and 0xF) != 0) {
-                    v = v and (0xF shl 8).inv()
-                    val st = ble.writeBle(
-                        NikonBleUuids.NOT1,
-                        byteArrayOf((v and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte()),
-                        2000,
+                    if (!cfg.hasBt) throw IOException("相机未开启蓝牙（BTC）连接配置")
+                    val classic = ble.pairedClassicAddress() ?: throw IOException("缺少相机经典蓝牙地址")
+                    val deviceId = ble.pairedDeviceId8() ?: throw IOException("缺少配对设备标识")
+                    val client = PtpSppClient(
+                        context = app,
+                        classicAddress = classic,
+                        deviceId8 = deviceId,
+                        onEvent = { ev -> handleSppEvent(ev) },
+                        onDataProgress = { received, expected -> onSppDataProgress(received, expected) },
+                        preferServer = coop,
                     )
-                    Diagnostics.log("清除连接请求位 status=$st")
+                    client.sppMaxDataLength = cfg.sppMaxDataLength
+                    spp = client
+                    _state.update { it.copy(phase = BtLinkPhase.SppConnecting) }
+                    try {
+                        client.connect(timeoutMs = 15_000L) {
+                            val st = ble.writeBle(NikonBleUuids.ESTABLISH, byteArrayOf(0x02), timeoutMs = 3_000)
+                            Diagnostics.log("BLE 写 0x2005=0x02 status=$st，随后断开 BLE 等待相机回连经典蓝牙")
+                            delay(150)
+                            ble.closeSessionForHandover()
+                        }
+                        _state.update { it.copy(phase = BtLinkPhase.SppReady, sppConnected = true, busy = false) }
+                        Diagnostics.log("蓝牙传输开始${wifiCoexistenceNote()}")
+                        runAutoTransferSession(client)
+                        lastError = null
+                    } finally {
+                        runCatching { client.close() }
+                        if (spp === client) spp = null
+                        _state.update { it.copy(phase = BtLinkPhase.Idle, sppConnected = false, busy = false) }
+                    }
+                    break
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    Diagnostics.log("蓝牙自动接收第 $attempt 次失败：${e.message}")
+                    runCatching { closeSpp() }
+                    if (attempt == 1) {
+                        _state.update {
+                            it.copy(
+                                phase = BtLinkPhase.Connecting,
+                                sppConnected = false,
+                                message = "相机没有回连经典蓝牙，正在重试…",
+                            )
+                        }
+                        delay(1_200)
+                    }
                 }
             }
-            val power = ble.readBle(NikonBleUuids.POWER_CONTROL, 2000)
-            val feature = NikonLssFeature.parse(ble.readBle(NikonBleUuids.FEATURE, 2500)) ?: ble.state.value.feature
-            val cfg = parseConnectionConfig(ble.readBle(NikonBleUuids.CONFIG, 2500))
-            val coop = feature?.hasBtcCooperation == true
-            Diagnostics.log(
-                "待传会话参数：power=${power?.hex()} spp=${cfg.sppMaxDataLength} coop=$coop wifi=${cfg.hasWifi} bt=${cfg.hasBt}",
-            )
-            if (!cfg.hasBt) throw IOException("相机未开启蓝牙（BTC）连接配置")
-            val classic = ble.pairedClassicAddress() ?: throw IOException("缺少相机经典蓝牙地址")
-            val deviceId = ble.pairedDeviceId8() ?: throw IOException("缺少配对设备标识")
-            val client = PtpSppClient(
-                context = app,
-                classicAddress = classic,
-                deviceId8 = deviceId,
-                onEvent = { ev -> handleSppEvent(ev) },
-                onDataProgress = { received, expected -> onSppDataProgress(received, expected) },
-                preferServer = coop,
-            )
-            client.sppMaxDataLength = cfg.sppMaxDataLength
-            spp = client
-            _state.update { it.copy(phase = BtLinkPhase.SppConnecting) }
-            try {
-                client.connect(timeoutMs = 15_000L) {
-                    val st = ble.writeBle(NikonBleUuids.ESTABLISH, byteArrayOf(0x02), timeoutMs = 3_000)
-                    Diagnostics.log("BLE 写 0x2005=0x02 status=$st，随后断开 BLE 等待相机回连经典蓝牙")
-                    delay(150)
-                    ble.closeSessionForHandover()
-                }
-                _state.update { it.copy(phase = BtLinkPhase.SppReady, sppConnected = true, busy = false) }
-                Diagnostics.log("蓝牙传输开始${wifiCoexistenceNote()}")
-                runAutoTransferSession(client)
-            } finally {
-                runCatching { client.close() }
-                if (spp === client) spp = null
-                _state.update { it.copy(phase = BtLinkPhase.Idle, sppConnected = false, busy = false) }
-            }
+            lastError?.let { throw it }
         } catch (e: Exception) {
             Diagnostics.log("蓝牙自动接收失败：${e.message}")
             _state.update {
@@ -1036,7 +1092,14 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 // sizeClass configured in Settings → 传输 (3 = 2MP, 1 = VGA).
                 clearRxProgress()
                 val imageStart = System.currentTimeMillis()
-                val img = client.getLssImage(handle, sizeClass, timeoutMs = 45_000L)
+                var img = client.getLssImage(handle, sizeClass, timeoutMs = 45_000L)
+                if (img.code == 0x2007 || img.code == Ptp.RESP_DEVICE_BUSY) {
+                    // Camera briefly reports IncompleteTransfer/DeviceBusy right after the
+                    // handover; one short retry avoids an extra BLE reconnect round trip.
+                    Diagnostics.log("GetLssImage handle=$handle 返回 0x%04x，500ms 后重试".format(img.code))
+                    delay(500)
+                    img = client.getLssImage(handle, sizeClass, timeoutMs = 45_000L)
+                }
                 if (img.code != Ptp.RESP_OK) throw IOException("0x9522 返回 0x%04x".format(img.code))
                 if (img.payload.isEmpty()) throw IOException("0x9522 返回空数据")
                 Diagnostics.log(

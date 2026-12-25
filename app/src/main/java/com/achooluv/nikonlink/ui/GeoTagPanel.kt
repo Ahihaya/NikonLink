@@ -241,7 +241,7 @@ fun GeoTagPanel() {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                "相机进入「连接至智能设备 → 配对（蓝牙）→ 开始配对」后点「扫描相机」。配对分三步：① BLE 握手自动完成；② 等待约 15 秒后手机弹出蓝牙配对码，请在手机弹窗点和相机屏幕上同时按 OK 确认；③ 绑定成功后自动重连相机蓝牙。",
+                "相机进入「连接至智能设备 → 配对（蓝牙）→ 开始配对」后点「扫描相机」并点相机名称。配对分三步：① BLE 握手自动完成并保存身份；② 等待约 15 秒后手机弹出蓝牙配对码，请在手机弹窗点和相机屏幕上同时按 OK 确认；③ 绑定成功后配对即完成，App 会在后台自动连接相机 BLE 并进入待命。中途失败可重新点「配对」续上。",
                 color = PaperDim,
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
@@ -259,7 +259,7 @@ fun GeoTagPanel() {
                         }
                         TextButton(
                             onClick = { withPermissions(GeoPending.Pair(camera)) },
-                            enabled = !state.busy,
+                            enabled = state.phase != BlePhase.Pairing && state.phase != BlePhase.Bonding,
                         ) {
                             Text("配对", color = NikonYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }

@@ -137,4 +137,13 @@ class NikonBleProtocolTest {
         assertTrue(bleNamesMatch("NikonLink_Pixel", "NikonLink_Pixel_1234"))
         assertTrue(!bleNamesMatch("NIKON Z 6_2", "NIKON Z 7_2"))
     }
+
+    @Test
+    fun `advertised names drop NUL padding from the fixed 248-bit name field`() {
+        val padded = "DDDD_8046919" + "\u0000".repeat(16)
+        assertEquals("DDDD_8046919", cleanBleName(padded))
+        assertEquals("DDDD_8046919", cleanBleName("  DDDD_8046919  "))
+        assertEquals(null, cleanBleName("\u0000\u0000"))
+        assertEquals(null, cleanBleName("   "))
+    }
 }

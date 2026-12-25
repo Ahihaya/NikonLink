@@ -140,6 +140,7 @@ fun ConnectScreen(
     var linkMode by remember { mutableStateOf(initialMode) }
     var manualDialog by remember { mutableStateOf(false) }
     var showPairing by remember { mutableStateOf(false) }
+    var showUnpairDialog by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<ConnectPending?>(null) }
 
     val blePermissions = remember {
@@ -256,6 +257,8 @@ fun ConnectScreen(
                         },
                         onPair = { camera -> withPermissions(ConnectPending.Pair(camera)) },
                         onRetry = { ble.reconnectNow() },
+                        onCancelPairing = { ble.cancelPairing() },
+                        onUnpair = { showUnpairDialog = true },
                         onEnableBluetooth = {
                             runCatching { enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
                         },
@@ -321,6 +324,41 @@ fun ConnectScreen(
             onConnect = { ssid, pass, host ->
                 manualDialog = false
                 repo.connect(ssid = ssid, passphrase = pass, host = host, mode = reposMode)
+            },
+        )
+    }
+
+    if (showUnpairDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnpairDialog = false },
+            containerColor = InkRaised,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("解除蓝牙配对？", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "会移除手机系统里相机的经典蓝牙配对、清除 App 内保存的相机身份，并停止蓝牙自动接收。",
+                        color = Paper,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                    )
+                    Text(
+                        "相机上仍可能记着本机。重新配对前，请在相机菜单进入「连接至智能设备 → 配对（蓝牙）→ 解除配对」，然后点「开始配对」。",
+                        color = PaperDim,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showUnpairDialog = false
+                    showPairing = false
+                    ble.unpair()
+                }) { Text("解除配对", color = Ember, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnpairDialog = false }) { Text("取消", color = PaperDim) }
             },
         )
     }
@@ -401,6 +439,8 @@ private fun BluetoothSection(
     onTogglePairing: () -> Unit,
     onPair: (BleCamera) -> Unit,
     onRetry: () -> Unit,
+    onCancelPairing: () -> Unit,
+    onUnpair: () -> Unit,
     onEnableBluetooth: () -> Unit,
     onDisconnect: () -> Unit,
     onResumeReceive: () -> Unit,
@@ -417,29 +457,39 @@ private fun BluetoothSection(
             !bleState.saved -> "未配对"
             receiving -> "正在接收"
             pairing -> "正在配对"
+            scanning -> "正在扫描"
             paused -> "已断开"
+            bleState.pairingIncomplete -> "配对未完成"
+            bleState.phase == BlePhase.Connecting -> "正在连接"
+            bleState.phase == BlePhase.Error -> "未连接"
             else -> "待命中"
         }
         val subtitle = when {
             !btEnabled -> "开启蓝牙后自动恢复待命"
             !bleState.saved && scanning -> "正在查找附近的相机"
-            !bleState.saved && pairing -> "等待确认配对码"
+            !bleState.saved && pairing -> bleState.message.ifBlank { "等待确认配对码" }
             !bleState.saved -> "尚未连接相机"
             receiving -> btState.message.ifBlank { "正在接收照片" }
-            pairing -> "等待确认配对码"
+            pairing -> bleState.message.ifBlank { "等待确认配对码" }
+            scanning -> "正在查找附近的相机"
             paused -> "自动接收已关闭"
+            bleState.pairingIncomplete -> bleState.message.ifBlank { "配对未完成，点「重新配对相机」继续" }
+            bleState.phase == BlePhase.Connecting -> bleState.message.ifBlank { "正在连接相机蓝牙…" }
+            bleState.phase == BlePhase.Error -> bleState.message.ifBlank { "点「重新连接蓝牙」重试" }
             else -> bleState.savedName ?: "相机"
         }
         val icon: ImageVector = when {
             receiving -> Icons.Rounded.BluetoothSearching
-            btEnabled && bleState.saved && !pairing && !paused -> Icons.Rounded.CheckCircle
+            btEnabled && bleState.phase == BlePhase.Ready && bleState.saved && !pairing && !paused -> Icons.Rounded.CheckCircle
+            btEnabled && bleState.saved && (pairing || bleState.phase == BlePhase.Connecting || bleState.phase == BlePhase.Error || bleState.pairingIncomplete) -> Icons.Rounded.BluetoothSearching
             else -> Icons.Rounded.Bluetooth
         }
         val tint = when {
             !btEnabled -> PaperDim
             receiving -> NikonYellow
-            bleState.saved && !pairing && !paused -> Mint
+            bleState.phase == BlePhase.Ready && bleState.saved && !pairing && !paused -> Mint
             pairing || scanning -> NikonYellow
+            bleState.pairingIncomplete || bleState.phase == BlePhase.Error || bleState.phase == BlePhase.Connecting -> NikonYellow
             else -> PaperDim
         }
 
@@ -505,9 +555,11 @@ private fun BluetoothSection(
             }
             !bleState.saved -> {
                 IosPrimaryButton(
-                    text = if (scanning) "停止扫描" else if (pairing) "配对中…" else "扫描并配对相机",
-                    enabled = !bleState.busy || scanning,
-                    onClick = onTogglePairing,
+                    text = if (scanning) "停止扫描" else if (pairing) "取消配对" else "扫描并配对相机",
+                    enabled = true,
+                    onClick = {
+                        if (pairing) onCancelPairing() else onTogglePairing()
+                    },
                 )
             }
             else -> {
@@ -516,26 +568,33 @@ private fun BluetoothSection(
                     RecentBtPhotos(btState.savedImages)
                     Spacer(Modifier.height(12.dp))
                 }
-                if (paused) {
+                if (pairing) {
+                    IosPrimaryButton(text = "取消配对", enabled = true, onClick = onCancelPairing)
+                } else if (paused) {
                     IosPrimaryButton(text = "开启蓝牙自动接收", enabled = true, onClick = onResumeReceive)
                 } else {
                     IosSecondaryButton(text = "断开蓝牙", enabled = true, onClick = onDisconnect)
                 }
-                if (bleState.phase == BlePhase.Error) {
+                if (!pairing && !paused && bleState.phase == BlePhase.Error) {
                     Spacer(Modifier.height(10.dp))
                     IosSecondaryButton(text = "重新连接蓝牙", enabled = true, onClick = onRetry)
                 }
-                Spacer(Modifier.height(10.dp))
-                IosSecondaryButton(
-                    text = if (showPairing || scanning) "收起配对" else "重新配对相机",
-                    enabled = !pairing || showPairing || scanning,
-                    onClick = onTogglePairing,
-                )
+                if (!pairing) {
+                    Spacer(Modifier.height(10.dp))
+                    IosSecondaryButton(
+                        text = if (showPairing || scanning) "收起配对" else if (bleState.pairingIncomplete) "继续配对 / 重新配对" else "重新配对相机",
+                        enabled = !pairing || showPairing || scanning,
+                        onClick = onTogglePairing,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    IosSecondaryButton(text = "解除配对…", enabled = true, onClick = onUnpair)
+                }
             }
         }
 
         if (btEnabled && (showPairing || scanning || (pairing && !bleState.saved))) {
             Spacer(Modifier.height(12.dp))
+            val canPickCamera = bleState.phase != BlePhase.Pairing && bleState.phase != BlePhase.Bonding
             if (bleState.devices.isNotEmpty()) {
                 NikonCard(contentPadding = 6) {
                     bleState.devices.forEachIndexed { index, camera ->
@@ -543,7 +602,7 @@ private fun BluetoothSection(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable(enabled = !bleState.busy) { onPair(camera) }
+                                .clickable(enabled = canPickCamera) { onPair(camera) }
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -553,12 +612,12 @@ private fun BluetoothSection(
                             }
                             Text(
                                 "配对",
-                                color = Color.Black,
+                                color = if (canPickCamera) Color.Black else PaperDim,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(if (bleState.busy) EndfieldChip else NikonYellow)
+                                    .background(if (canPickCamera) NikonYellow else EndfieldChip)
                                     .padding(horizontal = 14.dp, vertical = 7.dp),
                             )
                         }
@@ -595,7 +654,7 @@ private fun RecentBtPhotos(images: List<com.achooluv.nikonlink.geo.BtSavedImage>
             Text("${images.size} 张", color = PaperDim, fontSize = 12.sp)
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             images.take(5).forEach { image ->
                 val bmp by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
                     initialValue = null,
@@ -611,8 +670,8 @@ private fun RecentBtPhotos(images: List<com.achooluv.nikonlink.geo.BtSavedImage>
                 }
                 Box(
                     Modifier
-                        .weight(1f)
-                        .aspectRatio(1f),
+                        .size(86.dp)
+                        .clip(RoundedCornerShape(10.dp)),
                 ) {
                     val bitmap = bmp
                     if (bitmap != null) {

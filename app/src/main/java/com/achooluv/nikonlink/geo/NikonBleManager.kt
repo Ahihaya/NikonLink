@@ -36,6 +36,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +73,8 @@ data class GeoBleState(
     /** Classic Bluetooth (SPP/PTP) address of the paired camera, if known. */
     val classicAddress: String? = null,
     val featureFlags: Int? = null,
+    /** BLE identity saved but classic pairing / final step not finished yet. */
+    val pairingIncomplete: Boolean = false,
 ) {
     val saved: Boolean get() = !savedName.isNullOrBlank()
     val busy: Boolean
@@ -108,6 +111,7 @@ class NikonBleManager private constructor(private val app: Context) {
             enabled = prefs.getBoolean(KEY_ENABLED, false),
             classicAddress = prefs.getString(KEY_BTC_ADDRESS, null),
             featureFlags = prefs.getInt(KEY_FEATURE, 0).takeIf { prefs.contains(KEY_FEATURE) },
+            pairingIncomplete = prefs.getBoolean(KEY_PAIR_INCOMPLETE, false),
         ),
     )
     val state: StateFlow<GeoBleState> = _state.asStateFlow()
@@ -117,6 +121,9 @@ class NikonBleManager private constructor(private val app: Context) {
     private var scanTimeoutJob: Job? = null
     private var reconnectJob: Job? = null
     private var pairingJob: Job? = null
+    /** True while a pairing (re)bind is running: all background reconnect loops must stay out. */
+    @Volatile private var pairingActive = false
+    val pairingInProgress: Boolean get() = pairingActive
     private var locationRegistered = false
     @Volatile private var wifiQuiet = false
     private var locationManager: LocationManager? = null
@@ -130,7 +137,10 @@ class NikonBleManager private constructor(private val app: Context) {
 
     fun startScan() {
         scope.launch {
-            if (_state.value.busy) return@launch
+            // A background reconnect attempt (Connecting/Error) must not block starting
+            // a fresh pairing scan; only an active scan/pair/bond does.
+            val phase = _state.value.phase
+            if (phase == BlePhase.Scanning || phase == BlePhase.Pairing || phase == BlePhase.Bonding) return@launch
             val ad = adapter
             if (ad == null || !ad.isEnabled) {
                 _state.update { it.copy(phase = BlePhase.Error, message = "请先打开手机蓝牙", bluetoothEnabled = false) }
@@ -141,6 +151,12 @@ class NikonBleManager private constructor(private val app: Context) {
                 return@launch
             }
             stopScanInternal()
+            // Background reconnect loops must not touch the camera while we scan for
+            // pairing: a simultaneous old-identity GATT write makes pairing fail with
+            // status=-1 and hides the real camera advert.
+            reconnectJob?.cancel()
+            reconnectJob = null
+            closeActiveSession()
             discoveredMap.clear()
             _state.update {
                 it.copy(
@@ -170,14 +186,15 @@ class NikonBleManager private constructor(private val app: Context) {
                 }
             }
             scanCallback = cb
-            val filter = ScanFilter.Builder()
-                .setServiceUuid(ParcelUuid(NikonBleUuids.SERVICE))
-                .build()
+            // Scan unfiltered: pairing adverts on some bodies/ROMs omit the service
+            // UUID from the advertising packet (it only appears in scan response), so
+            // a service-UUID ScanFilter silently hides the camera. We match Nikon
+            // adverts ourselves in handlePairingScanResult.
             val settings = ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .build()
             try {
-                le.startScan(listOf(filter), settings, cb)
+                le.startScan(null, settings, cb)
             } catch (e: Exception) {
                 scanCallback = null
                 _state.update { it.copy(phase = BlePhase.Error, message = "无法开始扫描：${e.message}") }
@@ -185,12 +202,13 @@ class NikonBleManager private constructor(private val app: Context) {
             }
             scanTimeoutJob?.cancel()
             scanTimeoutJob = scope.launch {
-                delay(20_000)
+                delay(25_000)
                 if (_state.value.phase == BlePhase.Scanning) {
                     stopScanInternal()
                     _state.update {
                         it.copy(phase = BlePhase.Idle, message = if (it.devices.isEmpty()) "没有发现相机，确认相机处于蓝牙配对模式后重试" else "")
                     }
+                    resumeKeeper()
                 }
             }
         }
@@ -202,15 +220,79 @@ class NikonBleManager private constructor(private val app: Context) {
             if (_state.value.phase == BlePhase.Scanning) {
                 _state.update { it.copy(phase = BlePhase.Idle, message = "") }
             }
+            resumeKeeper()
         }
+    }
+
+    /**
+     * A pairing that was interrupted after the BLE handshake (process killed, app
+     * restarted, or the final reconnect failed) is complete as soon as the system
+     * Classic Bluetooth bond exists. Promote it to a full pairing automatically.
+     */
+    private fun finalizePendingIfBonded() {
+        if (!prefs.getBoolean(KEY_PAIR_INCOMPLETE, false)) return
+        val name = cleanBleName(prefs.getString(KEY_NAME, null)) ?: return
+        val controller = prefs.getString(KEY_CONTROLLER, null) ?: controllerName()
+        val bond = findBondedClassic(name, controller)
+            ?: prefs.getString(KEY_BTC_ADDRESS, null)?.let { addr ->
+                runCatching { adapter?.getRemoteDevice(addr) }.getOrNull()
+                    ?.takeIf { it.bondState == BluetoothDevice.BOND_BONDED }
+            }
+            ?: return
+        prefs.edit()
+            .putString(KEY_NAME, name)
+            .putString(KEY_BTC_ADDRESS, bond.address)
+            .putBoolean(KEY_PAIR_INCOMPLETE, false)
+            .putBoolean(KEY_ENABLED, true)
+            .apply()
+        _state.update {
+            it.copy(
+                phase = BlePhase.Ready,
+                message = "已连接",
+                savedName = name,
+                enabled = true,
+                classicAddress = bond.address,
+                pairingIncomplete = false,
+            )
+        }
+        Diagnostics.log("BLE 配对自动完成：经典蓝牙已绑定 ${bond.address}")
+        startLocationUpdates()
+        GeotagService.start(app)
+        runCatching { BluetoothCameraManager.get(app).setAutoReceive(true) }
+        maybeSendLastFix()
+    }
+
+    /** Restarts the persistent BLE keeper unless scanning/pairing or already connected. */
+    private fun resumeKeeper() {
+        if (pairingActive || wifiQuiet) return
+        val phase = _state.value.phase
+        if (phase == BlePhase.Scanning || phase == BlePhase.Pairing || phase == BlePhase.Bonding) return
+        if (prefs.getString(KEY_NAME, null) == null) return
+        if (!prefs.getBoolean(KEY_ENABLED, false)) return
+        if (activeSession?.isOpen == true || reconnectJob?.isActive == true) return
+        reconnectJob = scope.launch { connectSavedWithRetry(singleShot = false) }
     }
 
     /** Pairs a brand-new camera (or replaces the previous smart-device pairing). */
     fun pairNew(camera: BleCamera) {
         if (pairingJob?.isActive == true) return
+        // Background reconnect loops must not race the pairing GATT session.
+        reconnectJob?.cancel()
+        reconnectJob = null
+        pairingActive = true
         pairingJob = scope.launch {
             try {
                 pairNewInternal(camera)
+            } catch (e: CancellationException) {
+                Diagnostics.log("BLE 配对已取消")
+                closeActiveSession()
+                _state.update {
+                    it.copy(
+                        phase = BlePhase.Idle,
+                        message = if (it.saved) "已取消配对" else "已取消配对",
+                        pairingCode = null,
+                    )
+                }
             } catch (e: Exception) {
                 Diagnostics.log("BLE 配对失败：${e.message}")
                 closeActiveSession()
@@ -219,10 +301,95 @@ class NikonBleManager private constructor(private val app: Context) {
                         phase = BlePhase.Error,
                         message = e.message?.takeIf { m -> m.isNotBlank() } ?: "蓝牙配对失败",
                         pairingCode = null,
+                        pairingIncomplete = prefs.getBoolean(KEY_PAIR_INCOMPLETE, false),
                     )
+                }
+            } finally {
+                pairingActive = false
+                _state.update { it.copy(pairingCode = null) }
+                // If we still hold valid credentials (pairing finished or partially done),
+                // let the persistent keeper take over without any user action.
+                if (prefs.getString(KEY_NAME, null) != null &&
+                    prefs.getBoolean(KEY_ENABLED, false) &&
+                    !wifiQuiet
+                ) {
+                    if (activeSession?.isOpen == true) {
+                        _state.update { it.copy(phase = BlePhase.Ready, message = "已连接") }
+                        maybeSendLastFix()
+                    } else if (reconnectJob?.isActive != true) {
+                        reconnectJob = scope.launch { connectSavedWithRetry(singleShot = false) }
+                    }
                 }
             }
         }
+    }
+
+    /** Stops a running pairing scan / bonding flow without touching a saved pairing. */
+    fun cancelPairing() {
+        val job = pairingJob
+        pairingJob = null
+        pairingActive = false
+        job?.cancel()
+        scope.launch { stopScanInternal() }
+        closeActiveSession()
+        _state.update {
+            it.copy(
+                phase = BlePhase.Idle,
+                message = "已取消配对",
+                pairingCode = null,
+                pairingIncomplete = prefs.getBoolean(KEY_PAIR_INCOMPLETE, false),
+            )
+        }
+        resumeKeeper()
+    }
+
+    /**
+     * Clears every pairing record: removes the camera's Classic Bluetooth bond from
+     * the phone, wipes the stored BLE identity and stops background receive/GPS.
+     * The camera itself may still remember this phone; the UI tells the user to
+     * unpair on the camera body as well before pairing again.
+     */
+    fun unpair() {
+        pairingJob?.cancel()
+        pairingJob = null
+        pairingActive = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        scope.launch { stopScanInternal() }
+        closeActiveSession()
+        val savedName = prefs.getString(KEY_NAME, null)
+        val savedClassic = prefs.getString(KEY_BTC_ADDRESS, null)
+        val ad = adapter
+        runCatching {
+            ad?.bondedDevices
+                ?.filter { it.address == savedClassic || bleNamesMatch(it.name, savedName) }
+                ?.forEach { dev ->
+                    val removed = removeBond(dev)
+                    Diagnostics.log("解除配对：移除系统经典蓝牙配对 ${dev.name} [${dev.address}] → $removed")
+                }
+        }
+        prefs.edit()
+            .remove(KEY_NAME)
+            .remove(KEY_ADDRESS)
+            .remove(KEY_DEVICE)
+            .remove(KEY_NONCE)
+            .remove(KEY_BTC_ADDRESS)
+            .remove(KEY_FEATURE)
+            .remove(KEY_PAIR_INCOMPLETE)
+            .remove(KEY_ADDRESS_AT)
+            .putBoolean(KEY_ENABLED, false)
+            .apply()
+        stopLocationUpdates()
+        GeotagService.stop(app)
+        runCatching { BluetoothCameraManager.get(app).onUnpaired() }
+        _state.update {
+            GeoBleState(
+                phase = BlePhase.Idle,
+                message = "已解除配对",
+                bluetoothEnabled = runCatching { ad?.isEnabled == true }.getOrDefault(true),
+            )
+        }
+        Diagnostics.log("已解除蓝牙配对并清除本地记录")
     }
 
     /** While Wi-Fi is connected/transferring, keep the BLE radio completely quiet. */
@@ -316,8 +483,11 @@ class NikonBleManager private constructor(private val app: Context) {
 
     /** Makes sure the saved camera has a live authenticated BLE session (connecting if needed). */
     suspend fun ensureBleSession(timeoutMs: Long = 12_000L, preferDevice: android.bluetooth.BluetoothDevice? = null): Boolean {
-        if (wifiQuiet) return false
-        if (activeSession?.isOpen == true && _state.value.phase == BlePhase.Ready) return true
+        if (wifiQuiet || pairingActive || _state.value.phase == BlePhase.Scanning) return false
+        if (activeSession?.isOpen == true) {
+            if (_state.value.phase != BlePhase.Ready) _state.update { it.copy(phase = BlePhase.Ready, message = "已连接") }
+            return true
+        }
         val deadline = System.currentTimeMillis() + timeoutMs
         while (activeSession?.isOpen != true && reconnectJob?.isActive == true &&
             System.currentTimeMillis() < deadline
@@ -327,6 +497,7 @@ class NikonBleManager private constructor(private val app: Context) {
         if (activeSession?.isOpen == true) return true
         return linkMutex.withLock {
             if (activeSession?.isOpen == true) return@withLock true
+            if (pairingActive || wifiQuiet) return@withLock false
             try {
                 val savedName = prefs.getString(KEY_NAME, null) ?: return@withLock false
                 val savedAddress = prefs.getString(KEY_ADDRESS, null).orEmpty()
@@ -334,33 +505,56 @@ class NikonBleManager private constructor(private val app: Context) {
                 val nonce = prefs.getLong(KEY_NONCE, 0L)
                 val controllerName = prefs.getString(KEY_CONTROLLER, null) ?: controllerName()
                 _state.update { it.copy(phase = BlePhase.Connecting, message = "正在连接已配对相机蓝牙…") }
-                val bleDevice = preferDevice
-                    ?: findBleForReconnect(savedName, deviceId, 8_000)
-                    ?: (if (savedAddress.isNotBlank()) {
-                        runCatching { adapter?.getRemoteDevice(savedAddress) }.getOrNull()
+                // BLE addresses on Nikon bodies are resolvable private addresses that
+                // rotate every few minutes: always scan for the camera by name/ID first.
+                // The last address is only a fallback while it is still fresh.
+                val recentAddress = prefs.getString(KEY_ADDRESS, null).orEmpty().takeIf {
+                    prefs.getLong(KEY_ADDRESS_AT, 0L) > 0L &&
+                        System.currentTimeMillis() - prefs.getLong(KEY_ADDRESS_AT, 0L) < 10 * 60_000L
+                }.orEmpty()
+                val bleDevice: BluetoothDevice = preferDevice
+                    ?: findBleForReconnect(savedName, deviceId, 10_000)
+                    ?: (if (recentAddress.isNotBlank()) {
+                        Diagnostics.log("BLE 未扫到相机广播，尝试上次地址 $recentAddress")
+                        runCatching { adapter?.getRemoteDevice(recentAddress) }.getOrNull()
                     } else {
                         null
                     })
                     ?: throw IOException("没有找到相机的蓝牙广播（请确认相机蓝牙已开启）")
-                val session = GattSession(app, bleDevice)
-                if (!session.open()) throw IOException("连接相机蓝牙失败")
-                try {
-                    val engine = NikonPairingEngine()
-                    performHandshake(
-                        session,
-                        engine,
-                        engine.createStage1(deviceId, nonce),
-                        writeControllerId = false,
-                        controllerName = controllerName,
-                    )
-                } catch (e: Exception) {
-                    session.close()
-                    throw e
+                var lastError: Exception? = null
+                var session: GattSession? = null
+                for (attempt in 1..2) {
+                    val candidate = GattSession(app, bleDevice)
+                    try {
+                        if (!candidate.open()) throw IOException("连接相机蓝牙失败")
+                        val engine = NikonPairingEngine()
+                        performHandshake(
+                            candidate,
+                            engine,
+                            engine.createStage1(deviceId, nonce),
+                            writeControllerId = false,
+                            controllerName = controllerName,
+                        )
+                        session = candidate
+                        lastError = null
+                        break
+                    } catch (e: CancellationException) {
+                        candidate.close()
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = e
+                        candidate.close()
+                        Diagnostics.log("BLE 认证第 $attempt 次失败：${e.message}")
+                        if (attempt < 2) delay(500)
+                    }
                 }
-                activeSession = session
-                val name = runCatching { bleDevice.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: savedName
-                val featureFlags = readLssFeature(session)?.raw ?: _state.value.featureFlags
+                val active = session ?: throw (lastError ?: IOException("蓝牙认证失败"))
+                active.onUnexpectedDisconnect = { handleUnexpectedDrop(active) }
+                activeSession = active
+                val name = cleanBleName(runCatching { bleDevice.name }.getOrNull()) ?: cleanBleName(savedName) ?: savedName
+                val featureFlags = readLssFeature(active)?.raw ?: _state.value.featureFlags
                 if (featureFlags != null) prefs.edit().putInt(KEY_FEATURE, featureFlags).apply()
+                saveCamera(name, bleDevice.address, deviceId, nonce, controllerName)
                 _state.update {
                     it.copy(
                         phase = BlePhase.Ready,
@@ -369,15 +563,31 @@ class NikonBleManager private constructor(private val app: Context) {
                         savedAddress = bleDevice.address,
                         featureFlags = featureFlags,
                         classicAddress = prefs.getString(KEY_BTC_ADDRESS, null),
+                        pairingIncomplete = prefs.getBoolean(KEY_PAIR_INCOMPLETE, false),
                     )
                 }
                 Diagnostics.log("BLE 按需连接成功：$name [${bleDevice.address}]")
+                finalizePendingIfBonded()
                 true
+            } catch (e: CancellationException) {
+                Diagnostics.log("BLE 按需连接已取消")
+                throw e
             } catch (e: Exception) {
                 Diagnostics.log("BLE 按需连接失败：${e.message}")
                 _state.update { it.copy(phase = BlePhase.Error, message = e.message ?: "蓝牙连接失败") }
                 false
             }
+        }
+    }
+
+    /** A live session dropped unexpectedly (camera off/asleep/out of range): reconnect. */
+    private fun handleUnexpectedDrop(session: GattSession) {
+        if (activeSession !== session) return
+        activeSession = null
+        Diagnostics.log("BLE 连接已断开，准备自动重连")
+        _state.update { it.copy(phase = BlePhase.Error, message = "蓝牙连接已断开，正在重新连接…") }
+        if (prefs.getBoolean(KEY_ENABLED, false) && !wifiQuiet && !pairingActive && reconnectJob?.isActive != true) {
+            reconnectJob = scope.launch { connectSavedWithRetry(singleShot = false) }
         }
     }
 
@@ -412,6 +622,7 @@ class NikonBleManager private constructor(private val app: Context) {
         _state.update { it.copy(serviceActive = true, enabled = prefs.getBoolean(KEY_ENABLED, false)) }
         if (!prefs.getBoolean(KEY_ENABLED, false)) return
         if (wifiQuiet) return
+        if (pairingActive) return
         startLocationUpdates()
         if (activeSession?.isOpen == true) {
             _state.update { it.copy(phase = BlePhase.Ready) }
@@ -444,10 +655,21 @@ class NikonBleManager private constructor(private val app: Context) {
 
     // --------------------------------------------------------------- pairing flow
 
+    /**
+     * Resumable pairing:
+     *  1. if an unfinished pairing left BLE credentials behind, authenticate with them
+     *     first (the camera may already consider us paired after a failed classic bond);
+     *  2. otherwise run the fresh BLE LSS pairing handshake (with retries) and persist
+     *     the new BLE identity immediately — even if classic bonding later fails;
+     *  3. bond Classic Bluetooth (removing any stale system bond first for a fresh pair);
+     *  4. mark the pairing complete. The persistent keeper brings BLE up in the
+     *     background, so a slow camera advert after bonding can no longer lose pairing.
+     */
     private suspend fun pairNewInternal(camera: BleCamera) {
         stopScanInternal()
         val ad = adapter ?: throw IOException("设备不支持蓝牙")
         if (!ad.isEnabled) throw IOException("请先打开手机蓝牙")
+        closeActiveSession()
         _state.update {
             it.copy(
                 phase = BlePhase.Pairing,
@@ -459,84 +681,163 @@ class NikonBleManager private constructor(private val app: Context) {
         val controllerName = controllerName()
         val bleDevice = runCatching { ad.getRemoteDevice(camera.address) }.getOrNull()
             ?: throw IOException("蓝牙地址无效")
-        val engine = NikonPairingEngine()
-        val stage1 = engine.createStage1()
-        val first = GattSession(app, bleDevice)
-        try {
-            if (!first.open()) throw IOException("连接相机蓝牙失败")
+        val camName = cleanBleName(camera.name) ?: camera.name
+
+        val savedName = prefs.getString(KEY_NAME, null)
+        var resumedAuth = false
+        // Only resume when the previous pairing was left unfinished. An explicit
+        // "重新配对相机" on a complete pairing intentionally starts fresh (and re-bonds
+        // Classic Bluetooth, which is what clears a stale link key on the camera).
+        if (prefs.getBoolean(KEY_PAIR_INCOMPLETE, false) &&
+            !savedName.isNullOrBlank() && prefs.contains(KEY_DEVICE) && prefs.contains(KEY_NONCE) &&
+            (bleNamesMatch(savedName, camName) || bleNamesMatch(savedName, cleanBleName(runCatching { bleDevice.name }.getOrNull())))
+        ) {
+            _state.update { it.copy(message = "发现未完成的配对，正在用已保存的凭据恢复…") }
+            if (resumeBleAuth(bleDevice, prefs.getLong(KEY_DEVICE, 0L), prefs.getLong(KEY_NONCE, 0L), controllerName)) {
+                resumedAuth = true
+                Diagnostics.log("BLE 配对恢复：已用已保存的凭据重新认证")
+            }
+        }
+
+        var freshPairing = false
+        if (!resumedAuth) {
+            val engine = NikonPairingEngine()
+            val stage1 = engine.createStage1()
             _state.update { it.copy(message = "正在配对（Bluetooth）…") }
-            performHandshake(first, engine, stage1, writeControllerId = true, controllerName = controllerName)
-        } finally {
-            first.close()
+            var lastError: Exception? = null
+            for (attempt in 1..3) {
+                val first = GattSession(app, bleDevice)
+                try {
+                    if (!first.open()) throw IOException("连接相机蓝牙失败")
+                    performHandshake(
+                        first,
+                        engine,
+                        stage1,
+                        writeControllerId = true,
+                        controllerName = controllerName,
+                        retryChallenge = true,
+                    )
+                    lastError = null
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    Diagnostics.log("BLE 配对握手第 $attempt 次失败：${e.message}")
+                    if (attempt < 3) delay(700)
+                } finally {
+                    first.close()
+                }
+            }
+            if (lastError != null) throw lastError
+            freshPairing = true
+            // Persist right away: the camera now remembers this identity, so losing it on
+            // a later classic-bond failure would make every retry fail the challenge check.
+            prefs.edit()
+                .putString(KEY_NAME, camName)
+                .putString(KEY_ADDRESS, camera.address)
+                .putLong(KEY_ADDRESS_AT, System.currentTimeMillis())
+                .putLong(KEY_DEVICE, stage1.device)
+                .putLong(KEY_NONCE, stage1.nonce)
+                .putString(KEY_CONTROLLER, controllerName)
+                .remove(KEY_BTC_ADDRESS)
+                .putBoolean(KEY_PAIR_INCOMPLETE, true)
+                .apply()
+            _state.update {
+                it.copy(
+                    savedName = camName,
+                    savedAddress = camera.address,
+                    classicAddress = null,
+                    pairingIncomplete = true,
+                )
+            }
+            Diagnostics.log("BLE 配对握手完成，已保存设备身份，准备经典蓝牙配对")
         }
 
-        // SnapBridge waits 15 s on Android 13+ between the BLE handshake and classic
-        // discovery so the camera can switch from "start pairing" to classic pairable
-        // mode. Starting classic discovery immediately made the camera reject / time
-        // out the system pairing dialog.
-        val settleMs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 15_000L else 2_500L
-        _state.update {
-            it.copy(
-                phase = BlePhase.Bonding,
-                message = "等待相机切换到经典蓝牙配对模式（${settleMs / 1000} 秒）…",
-                pairingCode = null,
-            )
+        // A resumed pairing with a live classic bond is already complete: skip the wait.
+        val existingClassic = if (!freshPairing) findBondedClassic(camName, controllerName) else null
+        val classic: BluetoothDevice = if (existingClassic != null) {
+            Diagnostics.log("经典蓝牙已处于绑定状态：${existingClassic.name} [${existingClassic.address}]")
+            existingClassic
+        } else {
+            // SnapBridge waits 15 s on Android 13+ between the BLE handshake and classic
+            // discovery so the camera can switch from "start pairing" to classic pairable
+            // mode; starting classic discovery immediately made the camera reject / time
+            // out the system pairing dialog.
+            val settleMs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 15_000L else 2_500L
+            _state.update {
+                it.copy(
+                    phase = BlePhase.Bonding,
+                    message = "等待相机切换到经典蓝牙配对模式（${settleMs / 1000} 秒）…",
+                    pairingCode = null,
+                )
+            }
+            delay(settleMs)
+            _state.update {
+                it.copy(message = "正在搜索相机经典蓝牙，随后请确认手机弹窗与相机屏幕上的 6 位配对码")
+            }
+            bondClassic(camName, controllerName, forceRebond = freshPairing)
         }
-        Diagnostics.log("BLE 握手完成，等待 ${settleMs}ms 后开始经典蓝牙配对")
-        delay(settleMs)
-
-        _state.update {
-            it.copy(message = "正在搜索相机经典蓝牙，随后请确认手机弹窗与相机屏幕上的 6 位配对码")
-        }
-        val classic = bondClassic(camera.name, controllerName)
-        prefs.edit().putString(KEY_BTC_ADDRESS, classic.address).apply()
-        Diagnostics.log("BLE 经典蓝牙已绑定：${classic.address}")
-        delay(2_000)
-
-        _state.update { it.copy(phase = BlePhase.Connecting, message = "经典蓝牙已绑定，正在重新连接相机蓝牙…") }
-        val currentBle = findBleForReconnect(camera.name, stage1.device, timeoutMs = 20_000)
-            ?: throw IOException("经典蓝牙已绑定，但没重新找到相机 BLE 广播；请靠近相机后重试连接")
-        val second = GattSession(app, currentBle)
-        if (!second.open()) throw IOException("重新连接相机蓝牙失败")
-        try {
-            val reconnectEngine = NikonPairingEngine()
-            val reconnectStage1 = reconnectEngine.createStage1(stage1.device, stage1.nonce)
-            performHandshake(
-                second,
-                reconnectEngine,
-                reconnectStage1,
-                writeControllerId = false,
-                controllerName = controllerName,
-            )
-        } catch (e: Exception) {
-            second.close()
-            throw e
-        }
-        activeSession = second
-        val bleName = runCatching { currentBle.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: camera.name
-        val feature = readLssFeature(second)
-        saveCamera(bleName, currentBle.address, stage1.device, stage1.nonce, controllerName)
         prefs.edit()
-            .putBoolean(KEY_ENABLED, true)
             .putString(KEY_BTC_ADDRESS, classic.address)
+            .putBoolean(KEY_PAIR_INCOMPLETE, false)
+            .putBoolean(KEY_ENABLED, true)
             .apply()
-        if (feature != null) prefs.edit().putInt(KEY_FEATURE, feature.raw).apply()
+        Diagnostics.log("BLE 经典蓝牙已绑定：${classic.address}")
+
+        val live = activeSession?.isOpen == true
         _state.update {
             it.copy(
-                phase = BlePhase.Ready,
-                message = "已连接，正在等待手机定位…",
-                savedName = bleName,
-                savedAddress = currentBle.address,
+                phase = if (live) BlePhase.Ready else BlePhase.Connecting,
+                message = if (live) "已连接" else "配对完成，正在连接相机蓝牙…",
+                savedName = camName,
                 enabled = true,
                 pairingCode = null,
                 classicAddress = classic.address,
-                featureFlags = feature?.raw ?: it.featureFlags,
+                pairingIncomplete = false,
             )
         }
-        Diagnostics.log("BLE 配对完成：$bleName [${currentBle.address}] classic=${classic.address} feature=${feature?.raw}")
+        Diagnostics.log("BLE 配对完成：$camName classic=${classic.address} live=$live")
         startLocationUpdates()
         GeotagService.start(app)
+        // Arm the persistent auto receive right away: no second tap after pairing.
+        runCatching { BluetoothCameraManager.get(app).setAutoReceive(true) }
         maybeSendLastFix()
+    }
+
+    /** Reconnects and authenticates with an existing saved identity (resume path). */
+    private suspend fun resumeBleAuth(
+        device: BluetoothDevice,
+        deviceId: Long,
+        nonce: Long,
+        controllerName: String,
+    ): Boolean {
+        val session = GattSession(app, device)
+        return try {
+            if (!session.open()) return false
+            val engine = NikonPairingEngine()
+            val stage1 = engine.createStage1(deviceId, nonce)
+            performHandshake(
+                session,
+                engine,
+                stage1,
+                writeControllerId = false,
+                controllerName = controllerName,
+                retryChallenge = false,
+            )
+            activeSession = session
+            val featureFlags = readLssFeature(session)?.raw
+            if (featureFlags != null) prefs.edit().putInt(KEY_FEATURE, featureFlags).apply()
+            _state.update { it.copy(featureFlags = featureFlags ?: it.featureFlags) }
+            true
+        } catch (e: CancellationException) {
+            session.close()
+            throw e
+        } catch (e: Exception) {
+            Diagnostics.log("BLE 配对恢复认证失败：${e.message}")
+            session.close()
+            false
+        }
     }
 
     private suspend fun performHandshake(
@@ -545,13 +846,28 @@ class NikonBleManager private constructor(private val app: Context) {
         stage1: PairingFrame,
         writeControllerId: Boolean,
         controllerName: String,
+        retryChallenge: Boolean = false,
     ) {
         val w1 = session.write(NikonBleUuids.PAIR, stage1.encode())
         if (w1 != 0) throw IOException("写入配对请求失败（status=${w1 ?: "超时"}）")
-        val stage2 = session.awaitPairFrame(8_000) ?: throw IOException("相机没有返回配对挑战")
+        var stage2 = session.awaitPairFrame(8_000)
+        if (stage2 == null && retryChallenge) {
+            // Some bodies need a second poke before answering the pairing indication.
+            Diagnostics.log("BLE 配对：相机未回应配对挑战，重写一次配对请求")
+            delay(600)
+            val rewrite = session.write(NikonBleUuids.PAIR, stage1.encode())
+            Diagnostics.log("BLE 配对：重写配对请求 status=${rewrite ?: "超时"}")
+            if (rewrite == 0) stage2 = session.awaitPairFrame(8_000)
+        }
+        if (stage2 == null) {
+            throw IOException(
+                "相机没有回应配对请求：请确认相机正停在「连接至智能设备 → 配对（蓝牙）→ 开始配对」界面，" +
+                    "且没有其他手机连接相机蓝牙",
+            )
+        }
         if (stage2.stage != 2) throw IOException("相机配对步骤异常（stage=${stage2.stage}）")
         val stage3 = engine.buildStage3(stage1, stage2)
-            ?: throw IOException("相机配对挑战校验失败（请重试或重启相机蓝牙）")
+            ?: throw IOException("相机配对挑战校验失败（相机可能仍记着旧的配对，请先在相机上解除配对后重试）")
         val w3 = session.write(NikonBleUuids.PAIR, stage3.encode())
         if (w3 != 0) throw IOException("写入配对响应失败（status=${w3 ?: "超时"}）")
         val stage4 = session.awaitPairFrame(8_000) ?: throw IOException("相机没有确认配对")
@@ -600,13 +916,49 @@ class NikonBleManager private constructor(private val app: Context) {
         val previousBondState: Int = BluetoothDevice.BOND_NONE,
     )
 
-    private suspend fun bondClassic(bleName: String, controllerName: String): BluetoothDevice {
+    private fun findBondedClassic(bleName: String, controllerName: String): BluetoothDevice? {
+        val ad = adapter ?: return null
+        return runCatching {
+            ad.bondedDevices?.firstOrNull {
+                bleNamesMatch(it.name, bleName) || bleNamesMatch(it.name, controllerName)
+            }
+        }.getOrNull()
+    }
+
+    private fun removeBond(device: BluetoothDevice): Boolean {
+        val ok = runCatching {
+            val result = device.javaClass.getMethod("removeBond").invoke(device)
+            (result as? Boolean) ?: true
+        }.getOrDefault(false)
+        if (ok) {
+            // Wait briefly until the stack really dropped the bond.
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (System.currentTimeMillis() < deadline) {
+                if (runCatching { device.bondState }.getOrDefault(BluetoothDevice.BOND_NONE) == BluetoothDevice.BOND_NONE) break
+                Thread.sleep(250)
+            }
+        }
+        return ok
+    }
+
+    private fun cancelBond(device: BluetoothDevice) {
+        runCatching { device.javaClass.getMethod("cancelBondProcess").invoke(device) }
+    }
+
+    private suspend fun bondClassic(bleName: String, controllerName: String, forceRebond: Boolean = false): BluetoothDevice {
         val ad = adapter ?: throw IOException("设备不支持蓝牙")
-        ad.bondedDevices?.firstOrNull {
-            bleNamesMatch(it.name, bleName) || bleNamesMatch(it.name, controllerName)
-        }?.let {
-            Diagnostics.log("经典蓝牙已处于绑定状态：${it.name} [${it.address}]")
-            return it
+        findBondedClassic(bleName, controllerName)?.let { existing ->
+            if (!forceRebond) {
+                Diagnostics.log("经典蓝牙已处于绑定状态：${existing.name} [${existing.address}]")
+                return existing
+            }
+            // Fresh BLE pairing: a leftover system bond almost always has a stale link key
+            // (camera was unpaired/reset or pairing previously failed). Remove it so the
+            // system pairing dialog + camera confirmation run again from scratch.
+            Diagnostics.log("移除旧的经典蓝牙配对：${existing.name} [${existing.address}]")
+            if (!removeBond(existing)) {
+                throw IOException("无法移除手机系统里旧的相机蓝牙配对，请到系统蓝牙设置里「忽略」相机（取消配对）后重试")
+            }
         }
         val events = Channel<BondEvent>(Channel.UNLIMITED)
         val receiver = object : BroadcastReceiver() {
@@ -673,7 +1025,7 @@ class NikonBleManager private constructor(private val app: Context) {
         var bondAttempts = 0
         val maxBondAttempts = 2
         try {
-            val deadline = System.currentTimeMillis() + 100_000
+            val deadline = System.currentTimeMillis() + 120_000
             var discovering = false
             while (System.currentTimeMillis() < deadline) {
                 if (!discovering && target == null) {
@@ -685,7 +1037,7 @@ class NikonBleManager private constructor(private val app: Context) {
                 when (ev.kind) {
                     1 -> {
                         val device = ev.device ?: continue
-                        val name = ev.name
+                        val name = cleanBleName(ev.name)
                         val matches = bleNamesMatch(name, bleName) || bleNamesMatch(name, controllerName)
                         Diagnostics.log("经典发现：$name [${device.address}] type=${device.type} match=$matches")
                         if (matches) {
@@ -744,9 +1096,14 @@ class NikonBleManager private constructor(private val app: Context) {
         } finally {
             runCatching { app.unregisterReceiver(receiver) }
             runCatching { if (ad.isDiscovering) ad.cancelDiscovery() }
+            if (target != null && runCatching { target!!.bondState }.getOrNull() == BluetoothDevice.BOND_BONDING) {
+                cancelBond(target!!)
+            }
             _state.update { it.copy(pairingCode = null) }
         }
-        throw IOException("经典蓝牙配对超时：请确认手机弹窗和相机屏幕都按了 OK 确认配对码，并让相机保持在配对界面")
+        throw IOException(
+            "经典蓝牙配对超时：请确认手机弹窗和相机屏幕都按了 OK 确认配对码，并让相机保持在配对界面后重试",
+        )
     }
 
     private fun Intent.parcelableDevice(): BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -761,7 +1118,6 @@ class NikonBleManager private constructor(private val app: Context) {
     private suspend fun connectSavedWithRetry(singleShot: Boolean, force: Boolean = false) {
         if (!force && !prefs.getBoolean(KEY_ENABLED, false)) return
         val savedName = prefs.getString(KEY_NAME, null) ?: return
-        val savedAddress = prefs.getString(KEY_ADDRESS, null).orEmpty()
         val deviceId = prefs.getLong(KEY_DEVICE, 0L)
         val nonce = prefs.getLong(KEY_NONCE, 0L)
         val controllerName = prefs.getString(KEY_CONTROLLER, null) ?: controllerName()
@@ -771,51 +1127,84 @@ class NikonBleManager private constructor(private val app: Context) {
                 delay(1500)
                 continue
             }
-            val phase = _state.value.phase
-            if (phase == BlePhase.Pairing || phase == BlePhase.Bonding) return
+            if (pairingActive || _state.value.phase == BlePhase.Scanning ||
+                _state.value.phase == BlePhase.Pairing || _state.value.phase == BlePhase.Bonding
+            ) {
+                if (singleShot) return
+                delay(800)
+                continue
+            }
+            if (activeSession?.isOpen == true) {
+                _state.update { it.copy(phase = BlePhase.Ready, message = "已连接") }
+                return
+            }
             attempt++
             try {
-                _state.update { it.copy(phase = BlePhase.Connecting, message = "正在连接已配对相机…") }
-                val bleDevice = findBleForReconnect(savedName, deviceId, 15_000)
-                    ?: (if (savedAddress.isNotBlank()) {
-                        runCatching { adapter?.getRemoteDevice(savedAddress) }.getOrNull()
-                    } else {
-                        null
-                    })
-                    ?: throw IOException("没有找到相机的蓝牙广播（相机蓝牙是否开启？）")
-                val session = GattSession(app, bleDevice)
-                if (!session.open()) throw IOException("连接相机蓝牙失败")
-                try {
-                    val engine = NikonPairingEngine()
-                    val stage1 = engine.createStage1(deviceId, nonce)
-                    performHandshake(session, engine, stage1, writeControllerId = false, controllerName = controllerName)
-                } catch (e: Exception) {
-                    session.close()
-                    throw e
+                linkMutex.withLock {
+                    if (activeSession?.isOpen == true) return@withLock
+                    if (pairingActive || wifiQuiet) return@withLock
+                    _state.update { it.copy(phase = BlePhase.Connecting, message = "正在连接已配对相机…") }
+                    // Always scan first: Nikon's BLE address rotates (RPA) so the stored
+                    // address is only usable for a short while.
+                    val recentAddress = prefs.getString(KEY_ADDRESS, null).orEmpty().takeIf {
+                        prefs.getLong(KEY_ADDRESS_AT, 0L) > 0L &&
+                            System.currentTimeMillis() - prefs.getLong(KEY_ADDRESS_AT, 0L) < 10 * 60_000L
+                    }.orEmpty()
+                    val bleDevice = findBleForReconnect(savedName, deviceId, 12_000)
+                        ?: (if (recentAddress.isNotBlank()) {
+                            Diagnostics.log("BLE 重连未扫到相机广播，尝试上次地址 $recentAddress")
+                            runCatching { adapter?.getRemoteDevice(recentAddress) }.getOrNull()
+                        } else {
+                            null
+                        })
+                        ?: throw IOException("没有找到相机的蓝牙广播（相机蓝牙是否开启？）")
+                    val session = GattSession(app, bleDevice)
+                    try {
+                        if (!session.open()) throw IOException("连接相机蓝牙失败")
+                        val engine = NikonPairingEngine()
+                        performHandshake(
+                            session,
+                            engine,
+                            engine.createStage1(deviceId, nonce),
+                            writeControllerId = false,
+                            controllerName = controllerName,
+                        )
+                    } catch (e: Exception) {
+                        session.close()
+                        throw e
+                    }
+                    session.onUnexpectedDisconnect = { handleUnexpectedDrop(session) }
+                    activeSession = session
+                    val name = cleanBleName(runCatching { bleDevice.name }.getOrNull()) ?: cleanBleName(savedName) ?: savedName
+                    val featureFlags = readLssFeature(session)?.raw ?: _state.value.featureFlags
+                    saveCamera(name, bleDevice.address, deviceId, nonce, controllerName)
+                    if (featureFlags != null) prefs.edit().putInt(KEY_FEATURE, featureFlags).apply()
+                    _state.update {
+                        it.copy(
+                            phase = BlePhase.Ready,
+                            message = "已连接",
+                            savedName = name,
+                            savedAddress = bleDevice.address,
+                            featureFlags = featureFlags,
+                            classicAddress = prefs.getString(KEY_BTC_ADDRESS, null),
+                            pairingIncomplete = prefs.getBoolean(KEY_PAIR_INCOMPLETE, false),
+                        )
+                    }
+                    Diagnostics.log("BLE 重连成功：$name [${bleDevice.address}]")
+                    finalizePendingIfBonded()
+                    maybeSendLastFix()
                 }
-                activeSession = session
-                val name = runCatching { bleDevice.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: savedName
-                val featureFlags = readLssFeature(session)?.raw ?: _state.value.featureFlags
-                saveCamera(name, bleDevice.address, deviceId, nonce, controllerName)
-                if (featureFlags != null) prefs.edit().putInt(KEY_FEATURE, featureFlags).apply()
-                _state.update {
-                    it.copy(
-                        phase = BlePhase.Ready,
-                        message = "已连接，等待定位…",
-                        savedName = name,
-                        savedAddress = bleDevice.address,
-                        featureFlags = featureFlags,
-                        classicAddress = prefs.getString(KEY_BTC_ADDRESS, null),
-                    )
-                }
-                Diagnostics.log("BLE 重连成功：$name [${bleDevice.address}]")
-                maybeSendLastFix()
                 return
+            } catch (e: CancellationException) {
+                Diagnostics.log("BLE 重连已取消")
+                throw e
             } catch (e: Exception) {
                 Diagnostics.log("BLE 重连第 $attempt 次失败：${e.message}")
                 _state.update { it.copy(phase = BlePhase.Error, message = e.message ?: "重连失败") }
                 if (singleShot || (!force && !prefs.getBoolean(KEY_ENABLED, false))) return
-                delay((attempt.coerceAtMost(6) * 5_000L))
+                // Exponential-ish backoff caps at ~32 s so a camera that is off / out of
+                // range does not keep the BLE radio scanning at full duty cycle.
+                delay(attempt.coerceAtMost(4) * 8_000L)
             }
         }
     }
@@ -827,7 +1216,7 @@ class NikonBleManager private constructor(private val app: Context) {
             override fun onScanResult(callbackType: Int, result: ScanResult?) {
                 val r = result ?: return
                 val record = r.scanRecord
-                val advertName = record?.deviceName ?: runCatching { r.device.name }.getOrNull()
+                val advertName = cleanBleName(record?.deviceName ?: runCatching { r.device.name }.getOrNull())
                 val advertisedId = record?.manufacturerSpecificData?.let { data ->
                     val bytes = runCatching { data.get(NikonBleUuids.NIKON_COMPANY_ID) }.getOrNull()
                     if (bytes != null && bytes.size >= 4) {
@@ -853,7 +1242,7 @@ class NikonBleManager private constructor(private val app: Context) {
                 add(ScanFilter.Builder().setManufacturerData(NikonBleUuids.NIKON_COMPANY_ID, byteArrayOf()).build())
             }
         }
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
         return try {
             le.startScan(filters, settings, cb)
             val result = withTimeoutOrNull(timeoutMs) { found.await() }
@@ -866,10 +1255,20 @@ class NikonBleManager private constructor(private val app: Context) {
         }
     }
 
+    private fun isNikonAdvert(r: ScanResult, name: String): Boolean {
+        val record = r.scanRecord
+        if (record?.getServiceUuids()?.any { it.uuid == NikonBleUuids.SERVICE } == true) return true
+        if (record?.manufacturerSpecificData?.get(NikonBleUuids.NIKON_COMPANY_ID) != null) return true
+        // Fallback for adverts that carry neither: Nikon BLE names look like "DDDD_1234567"
+        // (letter prefix + serial) rather than a person's phone/laptop name.
+        return Regex("^[A-Z0-9]{3,6}_\\d{4,}$").matches(name.trim())
+    }
+
     private fun handlePairingScanResult(result: ScanResult?) {
         val r = result ?: return
-        val name = r.scanRecord?.deviceName ?: runCatching { r.device.name }.getOrNull() ?: return
-        if (name.isBlank()) return
+        val rawName = r.scanRecord?.deviceName ?: runCatching { r.device.name }.getOrNull() ?: return
+        val name = cleanBleName(rawName) ?: return
+        if (!isNikonAdvert(r, name)) return
         val cam = BleCamera(name, r.device.address)
         val existing = discoveredMap[cam.address]
         if (existing == null) {
@@ -909,7 +1308,9 @@ class NikonBleManager private constructor(private val app: Context) {
                     }
                 } else {
                     Diagnostics.log("BLE GEO 写入失败 status=$status")
-                    onLinkLost("定位写入失败（status=${status ?: "超时"}）")
+                    // A rejected GEO write right after connecting does not mean the link is
+                    // dead; only tear down/reconnect when the GATT session actually closed.
+                    if (activeSession?.isOpen != true) onLinkLost("定位写入失败（status=${status ?: "超时"}）")
                 }
             }
         }
@@ -1029,6 +1430,7 @@ class NikonBleManager private constructor(private val app: Context) {
         prefs.edit()
             .putString(KEY_NAME, name)
             .putString(KEY_ADDRESS, address)
+            .putLong(KEY_ADDRESS_AT, System.currentTimeMillis())
             .putLong(KEY_DEVICE, device)
             .putLong(KEY_NONCE, nonce)
             .putString(KEY_CONTROLLER, controller)
@@ -1062,8 +1464,11 @@ class NikonBleManager private constructor(private val app: Context) {
         @Volatile private var characteristicWrite: CompletableDeferred<Int>? = null
         @Volatile private var characteristicRead: CompletableDeferred<ByteArray?>? = null
         @Volatile private var openFlag = false
+        @Volatile private var closedByUs = false
+        /** Invoked when a live link drops without us closing it (camera off/asleep/out of range). */
+        @Volatile var onUnexpectedDisconnect: ((GattSession) -> Unit)? = null
         private val gattMutex = kotlinx.coroutines.sync.Mutex()
-        private val pairChannel = Channel<ByteArray>(Channel.UNLIMITED)
+            private val pairChannel = Channel<ByteArray>(Channel.UNLIMITED)
         private val not1Channel = Channel<ByteArray>(Channel.UNLIMITED)
         private val controlChannel = Channel<ByteArray>(Channel.UNLIMITED)
         private val controlResponseChannel = Channel<ByteArray>(Channel.UNLIMITED)
@@ -1081,6 +1486,7 @@ class NikonBleManager private constructor(private val app: Context) {
                     val started = runCatching { g.requestMtu(517) }.getOrDefault(false)
                     if (!started) d.complete(false)
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
+                    val wasOpen = openFlag
                     openFlag = false
                     connected?.complete(false)
                     mtuDone?.complete(false)
@@ -1089,6 +1495,11 @@ class NikonBleManager private constructor(private val app: Context) {
                     characteristicWrite?.complete(-1)
                     characteristicRead?.complete(null)
                     if (newState == BluetoothProfile.STATE_DISCONNECTED) runCatching { g.close() }
+                    if (wasOpen && !closedByUs) {
+                        val cb = onUnexpectedDisconnect
+                        onUnexpectedDisconnect = null
+                        runCatching { cb?.invoke(this@GattSession) }
+                    }
                 }
             }
 
@@ -1172,6 +1583,7 @@ class NikonBleManager private constructor(private val app: Context) {
 
         suspend fun open(timeoutMs: Long = 15_000L): Boolean {
             close()
+            closedByUs = false
             val d = CompletableDeferred<Boolean>()
             connected = d
             val g = runCatching {
@@ -1313,6 +1725,8 @@ class NikonBleManager private constructor(private val app: Context) {
         }
 
         fun close() {
+            closedByUs = true
+            onUnexpectedDisconnect = null
             openFlag = false
             val g = gatt
             gatt = null
@@ -1344,6 +1758,8 @@ class NikonBleManager private constructor(private val app: Context) {
         private const val KEY_NONCE = "paired_nonce"
         private const val KEY_BTC_ADDRESS = "paired_btc_address"
         private const val KEY_FEATURE = "paired_feature_flags"
+        private const val KEY_PAIR_INCOMPLETE = "pair_incomplete"
+        private const val KEY_ADDRESS_AT = "paired_address_at"
 
         @Volatile private var instance: NikonBleManager? = null
 

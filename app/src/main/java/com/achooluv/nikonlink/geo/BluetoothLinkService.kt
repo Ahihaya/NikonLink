@@ -65,7 +65,9 @@ class BluetoothLinkService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        acquireWakeLock()
+        // Standby is a single low-power BLE link; keep the CPU awake only while a
+        // receive/handover is actually in flight instead of holding a wake lock 24/7.
+        updateWakeLock(manager.state.value)
         if (observeJob?.isActive != true) {
             observeJob = scope.launch {
                 manager.state.collect { st -> onState(st) }
@@ -86,6 +88,11 @@ class BluetoothLinkService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     // ---------------------------------------------------------------- wake lock
+
+    private fun updateWakeLock(st: BtCameraState) {
+        val active = st.rxExpected > 0 || st.sppConnected || st.busy
+        if (active) acquireWakeLock() else releaseWakeLock()
+    }
 
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return
@@ -176,6 +183,7 @@ class BluetoothLinkService : Service() {
     // ---------------------------------------------------------------- state fan-out
 
     private fun onState(st: BtCameraState) {
+        updateWakeLock(st)
         val now = SystemClock.elapsedRealtime()
         val receiving = st.rxExpected > 0 || st.sppConnected
         val nm = getSystemService(NotificationManager::class.java)

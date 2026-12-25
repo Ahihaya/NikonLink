@@ -297,6 +297,10 @@ fun nikonControllerName(model: String): String {
     return "NikonLink_" + safe.take(room.coerceAtLeast(1)) + suffix
 }
 
+/** Strips NUL padding / control bytes some bodies put in their advertised device name. */
+fun cleanBleName(raw: String?): String? =
+    raw?.filter { it >= ' ' }?.trim()?.takeIf { it.isNotBlank() }
+
 /** Matches camera / controller names, tolerating truncation on some ROMs. */
 fun bleNamesMatch(a: String?, b: String?): Boolean {
     if (a.isNullOrBlank() || b.isNullOrBlank()) return false
