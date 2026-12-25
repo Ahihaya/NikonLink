@@ -4,6 +4,8 @@
 
 尼康 Z 系列无线图传与遥控（社区改版），基于 [AchooLuv/NikonLink](https://github.com/AchooLuv/NikonLink) 继续维护。
 
+> **自用向的个人 fork**：基于上游旧版代码改出来，主要给作者自己的 Nikon Z6II 用；不是上游的替代品，也没打算做成大而全，改动随缘。同类开源项目还有 [z-sync](https://github.com/freefrank/z-sync)（Android / Z6III，蓝牙功能相近，其蓝牙部分当时标注未实机验证）和 [ZenLink](https://github.com/xxisgoodman/ZenLink)（Z8 / ZR，蓝牙只做 GPS，Wi-Fi 遥控与相册很全），不确定选哪个的话可以先看它们。
+
 **更新源**：App 内的检查更新只读本仓库 [Ahihaya/NikonLink Releases](https://github.com/Ahihaya/NikonLink/releases/latest)，不接原作者发布源。设置 → 关于里保留了 **原作者仓库** 链接（`github.com/AchooLuv/NikonLink`）。
 
 ---
