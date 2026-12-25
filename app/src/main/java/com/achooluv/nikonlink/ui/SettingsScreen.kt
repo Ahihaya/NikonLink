@@ -1199,7 +1199,7 @@ private fun AboutCard(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            "基于 AchooLuv/NikonLink 的社区改版：Apple 风格界面，支持 Wi-Fi 热点 / 同网遥控与蓝牙 2MP JPG 自动接收。",
+            "基于 AchooLuv/NikonLink 的社区改版：深色卡片界面，支持 Wi-Fi 热点 / 同网遥控与蓝牙 2MP JPG 自动接收。",
             color = PaperDim,
             fontSize = 12.sp,
             lineHeight = 18.sp,
@@ -1208,7 +1208,7 @@ private fun AboutCard(
         Spacer(Modifier.height(16.dp))
         AboutLink(label = "项目主页", value = "github.com/Ahihaya/NikonLink", onClick = onOpenRepo)
         AboutLink(label = "问题反馈", value = "github.com/Ahihaya/NikonLink/issues", onClick = onOpenIssues)
-        AboutLink(label = "原作者", value = "github.com/AchooLuv/NikonLink", onClick = onOpenUpstream)
+        AboutLink(label = "原作者仓库", value = "github.com/AchooLuv/NikonLink", onClick = onOpenUpstream)
     }
 }
 

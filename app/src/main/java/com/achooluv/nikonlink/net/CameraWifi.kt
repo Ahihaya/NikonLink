@@ -98,8 +98,10 @@ class CameraWifi(private val context: Context) {
     /**
      * The AP a BLE-woken camera (0x2005=0x01) brings up is named "<SSID>_SnapBridge"
      * (observed on Z 6II), with the same WPA2 passphrase as the normal camera hotspot.
-     * Waits for it to show up in scan results; falls back to the plain SSID when only
-     * that one is visible, otherwise assumes the SnapBridge variant.
+     * Newer bodies (Z6III / Z8 / Z f ...) may suffix it differently, so any scanned
+     * SSID extending the camera's own name is accepted too. Waits for it to show up in
+     * scan results; falls back to the plain SSID when only that one is visible,
+     * otherwise assumes the SnapBridge variant.
      */
     suspend fun awaitWakeSsid(baseSsid: String, timeoutMs: Long = 8_000): String {
         val base = baseCameraSsid(baseSsid)
@@ -114,6 +116,8 @@ class CameraWifi(private val context: Context) {
             }.getOrNull().orEmpty()
             if (names.any { it.equals(snap, ignoreCase = true) }) return snap
             if (names.any { it.equals(base, ignoreCase = true) }) sawBase = true
+            names.firstOrNull { it.length > base.length && it.startsWith(base, ignoreCase = true) }
+                ?.let { return it }
             if (!prompted) {
                 prompted = true
                 runCatching {
