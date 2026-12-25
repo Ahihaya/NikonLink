@@ -108,7 +108,8 @@ fun RemotePage(onExit: () -> Unit) {
 
         // ---------------- Centre: viewfinder only ----------------
         Box(Modifier.weight(1f).fillMaxHeight().background(Color.Black)) {
-            DemoImage("liveview.jpg", Modifier.fillMaxSize(), ContentScale.Fit)
+            // Fill the whole viewfinder area so the screenshot has no black letterbox bars.
+            DemoImage("liveview.jpg", Modifier.fillMaxSize(), ContentScale.Crop)
             Canvas(Modifier.matchParentSize()) {
                 val w = size.width
                 val h = size.height

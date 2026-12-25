@@ -47,27 +47,22 @@
 - **查看器**：左右滑动切换、双指缩放、双击放大；底部「旋转 / 云创」。
 - **云创**：151 个官方滤镜，实时预览；收藏的滤镜排前面，可搜索。
 
-## 5. 修复与设置
-
-<img src="docs/screenshots/settings.jpg" width="300" alt="设置 · 关于" />
-
-- **通知栏打架**：蓝牙接收时不再发超级岛焦点通知（HyperOS 会因 XMS 鉴权 `-300` 把它摘掉，并与常驻通知互相顶），只保留一条常驻进度通知（≥900 ms 节流刷新），旧的 `nikonlink_island` 渠道会被清理。
-- **更新源**：`UpdateChecker` 只查 `Ahihaya/NikonLink` 的 Releases。
-- **关于页**：项目主页、问题反馈、**原作者仓库**（`github.com/AchooLuv/NikonLink`）三个链接。
-
-## 6. 兼容性
+## 5. 兼容性
 
 - **实机验证**：Nikon Z6II（固件 V1.70）——蓝牙待命、SPP 自动收 2MP、BLE 唤醒相机 Wi-Fi 传 NEF、遥控取景 / 参数 / 快门。
 - **Z 三代机（Z6III / Z8 / Z9 / Z5II / Z50II / Zf 等）**：浏览、下载、实时取景与遥控走原项目的 PTP/IP 路径（上游已列支持）；蓝牙新功能用 Nikon SnapBridge 通用指令（BLE `0x2005=0x01/0x80`，SPP `0x9520 / 0x9521 / 0x9522`）。唤醒 Wi-Fi 后接受 `<SSID>_SnapBridge`、`<SSID>` 以及任何以 `<SSID>` 开头的热点名；遥控参数按相机描述符读取，不支持则隐藏或回退。**手头没有三代机，未做真机验证。**
 - 其他机型如 Z50II、Zf、Z30 等沿用原项目支持范围。
 
-## 7. 安装与更新
+## 6. 安装与更新
+
+<img src="docs/screenshots/settings.jpg" width="300" alt="设置 · 关于" />
 
 - APK 见 [Releases](https://github.com/Ahihaya/NikonLink/releases/latest)，或本地构建：`gradlew :app:assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`。
+- 设置 → 关于：项目主页、问题反馈、**原作者仓库**（`github.com/AchooLuv/NikonLink`）。
 - 要求 Android 10 (API 29)+，arm64-v8a；无广告、无统计 SDK。
 - 首次启动授予附近设备 / 位置、通知权限；允许后台运行、关闭电池优化可提高锁屏接收成功率。
 
-## 8. 文档与致谢
+## 7. 文档与致谢
 
 | 文档 | 内容 |
 |---|---|
