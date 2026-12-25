@@ -106,7 +106,10 @@ class BluetoothCameraManager private constructor(private val app: Context) {
     private val prefs = app.getSharedPreferences("nikonlink_bt_link", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(
-        BtCameraState(autoReceive = prefs.getBoolean(KEY_AUTO_RECEIVE, true)),
+        BtCameraState(
+            autoReceive = prefs.getBoolean(KEY_AUTO_RECEIVE, true),
+            savedImages = loadSavedImages(),
+        ),
     )
     val state: StateFlow<BtCameraState> = _state.asStateFlow()
 
@@ -130,7 +133,9 @@ class BluetoothCameraManager private constructor(private val app: Context) {
 
     /** Called from the SPP reader thread for every DataProgress chunk (throttled UI updates). */
     private fun onSppDataProgress(received: Int, expected: Int) {
-        if (received <= 0 || expected <= 0) return
+        // Ignore tiny metadata responses (0x9521 list, object info, ...): only a real
+        // photo transfer should drive the "receiving" UI and progress notification.
+        if (received <= 0 || expected < 8 * 1024) return
         val now = System.currentTimeMillis()
         val st = _state.value
         val newImage = expected != st.rxExpected || received < st.rxReceived
@@ -1116,14 +1121,10 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                     ),
                 )
                 got++
-                _state.update { st ->
-                    st.copy(
-                        savedImages = listOf(
-                            BtSavedImage(handle, name, uri, jpeg.size.toLong(), System.currentTimeMillis()),
-                        ) + st.savedImages,
-                        message = "已通过蓝牙接收 ${jpeg.size / 1024} KB 压缩 JPG：$name",
-                    )
-                }
+                addSavedImage(
+                    BtSavedImage(handle, name, uri, jpeg.size.toLong(), System.currentTimeMillis()),
+                    message = "已通过蓝牙接收 ${jpeg.size / 1024} KB 压缩 JPG：$name",
+                )
             } catch (e: Exception) {
                 Diagnostics.log("接收 handle=$handle 失败：${e.message}")
                 _state.update { it.copy(message = "接收 handle=$handle 失败：${e.message}") }
@@ -1165,13 +1166,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                 append(".jpg")
             }
             val uri = saveJpeg(jpeg, name)
-            _state.update { st ->
-                st.copy(
-                    savedImages = listOf(
-                        BtSavedImage(handle, name, uri, jpeg.size.toLong(), System.currentTimeMillis()),
-                    ) + st.savedImages,
-                )
-            }
+            addSavedImage(BtSavedImage(handle, name, uri, jpeg.size.toLong(), System.currentTimeMillis()))
             "已保存压缩 JPG（${jpeg.size / 1024} KB）到相册 Pictures/NikonLink"
         }
     }
@@ -1193,13 +1188,7 @@ class BluetoothCameraManager private constructor(private val app: Context) {
                         val jpeg = extractJpeg(img.payload)
                         val name = "NikonLink_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + "_$handle.jpg"
                         val uri = saveJpeg(jpeg, name)
-                        _state.update { st ->
-                            st.copy(
-                                savedImages = listOf(
-                                    BtSavedImage(handle, name, uri, jpeg.size.toLong(), System.currentTimeMillis()),
-                                ) + st.savedImages,
-                            )
-                        }
+                        addSavedImage(BtSavedImage(handle, name, uri, jpeg.size.toLong(), System.currentTimeMillis()))
                         saved++
                     }
                 } catch (e: Exception) {
@@ -1429,9 +1418,47 @@ class BluetoothCameraManager private constructor(private val app: Context) {
     private fun ByteArray?.controlCode(): Int = if (this != null && size >= 4) this[3].toInt() and 0xFF else -1
     private fun ByteArray?.hex(): String = this?.joinToString(" ") { "%02x".format(it) } ?: "null"
 
+    /** Adds a received photo to the in-memory strip and persists it so it survives restarts. */
+    private fun addSavedImage(image: BtSavedImage, message: String? = null) {
+        _state.update { st ->
+            val list = (listOf(image) + st.savedImages.filter { it.uri != image.uri }).take(12)
+            if (message != null) st.copy(savedImages = list, message = message) else st.copy(savedImages = list)
+        }
+        runCatching {
+            val arr = org.json.JSONArray()
+            _state.value.savedImages.forEach { img ->
+                arr.put(
+                    org.json.JSONObject()
+                        .put("handle", img.handle)
+                        .put("name", img.filename)
+                        .put("uri", img.uri)
+                        .put("size", img.sizeBytes)
+                        .put("at", img.savedAt),
+                )
+            }
+            prefs.edit().putString(KEY_SAVED_IMAGES, arr.toString()).apply()
+        }
+    }
+
+    private fun loadSavedImages(): List<BtSavedImage> = runCatching {
+        val raw = prefs.getString(KEY_SAVED_IMAGES, null) ?: return emptyList()
+        val arr = org.json.JSONArray(raw)
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            BtSavedImage(
+                handle = o.optInt("handle"),
+                filename = o.optString("name"),
+                uri = o.optString("uri"),
+                sizeBytes = o.optLong("size"),
+                savedAt = o.optLong("at"),
+            )
+        }
+    }.getOrDefault(emptyList())
+
     companion object {
         private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
         private const val KEY_AUTO_RECEIVE = "auto_receive"
+        private const val KEY_SAVED_IMAGES = "saved_images"
 
         @Volatile private var instance: BluetoothCameraManager? = null
 

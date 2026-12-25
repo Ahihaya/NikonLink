@@ -99,6 +99,8 @@ private enum class RootTab(val key: String, val label: String, val english: Stri
 fun AppRoot(repo: NikonLinkRepository) {
     var tabKey by rememberSaveable { mutableStateOf(RootTab.CONNECT.key) }
     var settingsPageRequest by rememberSaveable { mutableStateOf<String?>(null) }
+    var browseLocalJump by remember { mutableStateOf<BrowseLocalJump?>(null) }
+    var browseLocalSeq by remember { mutableStateOf(0) }
     val appContext = LocalContext.current.applicationContext
     val bleManager = remember { NikonBleManager.get(appContext) }
     val bleState by bleManager.state.collectAsStateWithLifecycle()
@@ -323,8 +325,18 @@ fun AppRoot(repo: NikonLinkRepository) {
                                 settingsPageRequest = SETTINGS_PAGE_USAGE
                                 tabKey = RootTab.SETTINGS.key
                             },
+                            onOpenLocal = { uri ->
+                                browseLocalSeq++
+                                browseLocalJump = BrowseLocalJump(uri, browseLocalSeq)
+                                tabKey = RootTab.BROWSE.key
+                            },
                         )
-                        RootTab.BROWSE -> BrowseScreen(repo, onFilterImage = { filterImage = it })
+                        RootTab.BROWSE -> BrowseScreen(
+                            repo,
+                            onFilterImage = { filterImage = it },
+                            localJump = browseLocalJump,
+                            onLocalJumpConsumed = { browseLocalJump = null },
+                        )
                         RootTab.REMOTE -> if (connected) {
                             RemoteCaptureScreen(repo = repo, onExit = { tabKey = RootTab.CONNECT.key })
                         } else {

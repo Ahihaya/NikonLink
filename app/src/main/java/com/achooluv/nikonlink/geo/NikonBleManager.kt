@@ -580,9 +580,63 @@ class NikonBleManager private constructor(private val app: Context) {
         }
     }
 
+    /**
+     * SnapBridge's "switch from Bluetooth to Wi-Fi": with the authenticated BLE link
+     * up, clear the pending control-point request and write CONNECTION_ESTABLISHMENT
+     * (0x2005) = 0x01 (wifiEstablishment). The camera then starts its own AP.
+     */
+    suspend fun requestWifiMode(): Boolean {
+        if (wifiQuiet) return false
+        if (!ensureBleSession(15_000L)) {
+            Diagnostics.log("蓝牙唤醒 Wi-Fi 失败：BLE 未连接")
+            return false
+        }
+        val session = activeSession ?: return false
+        runCatching {
+            val cp = session.read(NikonBleUuids.NOT1, 2_000)
+            if (cp != null && cp.size >= 2) {
+                var v = (cp[0].toInt() and 0xFF) or ((cp[1].toInt() and 0xFF) shl 8)
+                if (v and 0xF != 0) {
+                    session.write(NikonBleUuids.TIME, nikonCurrentTimePayload(), 2_000)
+                    v = v and 0xF.inv()
+                }
+                val cleared = v and 0xF0FF
+                if (cleared != v) {
+                    session.write(
+                        NikonBleUuids.NOT1,
+                        byteArrayOf((cleared and 0xFF).toByte(), ((cleared ushr 8) and 0xFF).toByte()),
+                        2_000,
+                    )
+                }
+                Diagnostics.log("蓝牙唤醒 Wi-Fi：0x2008 清除请求位 0x%04x → 0x%04x".format(v, cleared))
+            }
+        }
+        val st = runCatching { session.write(NikonBleUuids.ESTABLISH, byteArrayOf(0x01), 3_000) }.getOrNull()
+        Diagnostics.log("蓝牙唤醒 Wi-Fi：写 0x2005=0x01 status=$st")
+        return st == 0
+    }
+
+    /**
+     * Tells the camera the connection is no longer required (0x2005 = 0x80,
+     * connectionNotRequiredEstablishment) so it can shut its Wi-Fi AP down and go back
+     * to Bluetooth standby.
+     */
+    suspend fun releaseCameraWifiMode(): Boolean {
+        if (wifiQuiet) return false
+        if (!ensureBleSession(15_000L)) {
+            Diagnostics.log("通知相机结束 Wi-Fi 失败：BLE 未连接")
+            return false
+        }
+        val session = activeSession ?: return false
+        val st = runCatching {
+            session.write(NikonBleUuids.ESTABLISH, byteArrayOf(0x80.toByte()), 3_000)
+        }.getOrNull()
+        Diagnostics.log("通知相机结束 Wi-Fi：写 0x2005=0x80 status=$st")
+        return st == 0
+    }
+
     /** A live session dropped unexpectedly (camera off/asleep/out of range): reconnect. */
-    private fun handleUnexpectedDrop(session: GattSession) {
-        if (activeSession !== session) return
+    private fun handleUnexpectedDrop(session: GattSession) {        if (activeSession !== session) return
         activeSession = null
         Diagnostics.log("BLE 连接已断开，准备自动重连")
         _state.update { it.copy(phase = BlePhase.Error, message = "蓝牙连接已断开，正在重新连接…") }

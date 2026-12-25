@@ -194,6 +194,9 @@ fun LocalGallery(
     modifier: Modifier = Modifier,
     refreshKey: Int = 0,
     onOpenFilter: (android.net.Uri) -> Unit = {},
+    /** When set (and present in the list), opens that photo in the viewer after loading. */
+    initialOpenUri: String? = null,
+    onInitialOpenConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -239,6 +242,14 @@ fun LocalGallery(
     LaunchedEffect(refreshKey, reload) {
         photos = withContext(Dispatchers.IO) { queryNikonLinkPhotos(context) }
         loaded = true
+    }
+
+    LaunchedEffect(photos, initialOpenUri, loaded) {
+        val target = initialOpenUri ?: return@LaunchedEffect
+        if (!loaded) return@LaunchedEffect
+        val index = photos.indexOfFirst { it.uri.toString() == target }
+        if (index >= 0) openViewer(index)
+        onInitialOpenConsumed()
     }
 
     Column(modifier.fillMaxSize()) {

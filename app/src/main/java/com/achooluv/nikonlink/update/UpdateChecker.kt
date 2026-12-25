@@ -23,8 +23,10 @@ data class UpdateInfo(
  */
 object UpdateChecker {
 
-    private const val API = "https://api.github.com/repos/AchooLuv/NikonLink/releases/latest"
-    private const val RELEASES_PAGE = "https://github.com/AchooLuv/NikonLink/releases/latest"
+    // Updates are served from this fork's own repository — never from the upstream
+    // author's release feed (the two release lines are unrelated).
+    private const val API = "https://api.github.com/repos/Ahihaya/NikonLink/releases/latest"
+    private const val RELEASES_PAGE = "https://github.com/Ahihaya/NikonLink/releases/latest"
 
     /** Compares dotted numeric versions; a missing part counts as 0. */
     fun isNewer(candidate: String, current: String): Boolean {

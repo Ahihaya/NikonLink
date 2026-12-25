@@ -8,9 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.drawable.Icon
 import android.os.Build
-import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
@@ -24,13 +22,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 
 /**
  * Keeps the process (and CPU) alive while "Bluetooth auto receive" is armed, so the
  * camera's Classic Bluetooth dial-in / BLE auto-transfer requests are handled with the
- * screen off. Also mirrors the live receive progress into the ongoing notification and,
- * on Xiaomi HyperOS, into a focus notification ("超级岛") while a photo is arriving.
+ * screen off. Mirrors the live receive progress into the single ongoing notification.
+ *
+ * Deliberately posts ONE notification per receive. HyperOS focus notifications
+ * ("超级岛" / `miui.focus.param`) only show for apps Xiaomi has authorized through its
+ * XMS service (scope 20032); for a self-signed build the system accepts the focus
+ * notification and then removes it again on the auth failure. Posting it alongside the
+ * ongoing progress card made the two swap places in the shade over and over, so the
+ * focus notification is not sent at all.
  */
 class BluetoothLinkService : Service() {
 
@@ -39,9 +42,7 @@ class BluetoothLinkService : Service() {
     private var observeJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotifyAt = 0L
-    private var lastIslandAt = 0L
-    private var islandShown = false
-    private var lastIslandKey = ""
+    private var lastNotifyText = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -79,7 +80,6 @@ class BluetoothLinkService : Service() {
     override fun onDestroy() {
         observeJob?.cancel()
         observeJob = null
-        clearIsland()
         releaseWakeLock()
         scope.cancel()
         super.onDestroy()
@@ -121,13 +121,9 @@ class BluetoothLinkService : Service() {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         nm.createNotificationChannel(channel)
-        // Separate high-importance channel used only for HyperOS focus notifications (超级岛).
-        val island = NotificationChannel(CHANNEL_ISLAND_ID, "蓝牙接收状态岛", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "息屏/锁屏下在超级岛显示蓝牙照片接收进度"
-            setShowBadge(false)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-        }
-        nm.createNotificationChannel(island)
+        // Channel used by older builds for the HyperOS focus notification ("超级岛");
+        // it is no longer posted, so drop the leftover channel once upgraded.
+        runCatching { nm.deleteNotificationChannel(LEGACY_ISLAND_CHANNEL_ID) }
     }
 
     private fun pendingLaunch(): PendingIntent? {
@@ -185,127 +181,33 @@ class BluetoothLinkService : Service() {
     private fun onState(st: BtCameraState) {
         updateWakeLock(st)
         val now = SystemClock.elapsedRealtime()
-        val receiving = st.rxExpected > 0 || st.sppConnected
-        val nm = getSystemService(NotificationManager::class.java)
-        if (nm != null && (now - lastNotifyAt >= 350L || !receiving || st.rxExpected == 0)) {
+        val photoProgress = st.rxExpected >= PHOTO_MIN_EXPECTED
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val textKey = when {
+            photoProgress -> "${st.rxReceived / 1024}/${st.rxExpected / 1024}/${st.rxSpeedKbps}"
+            st.sppConnected -> "connecting"
+            else -> "idle"
+        }
+        // HyperOS sheds notifications above ~5 updates/s: keep the single progress
+        // notification to at most ~1 update/s while a photo is landing.
+        val shouldNotify = when {
+            textKey == lastNotifyText -> false
+            !photoProgress -> true
+            else -> now - lastNotifyAt >= 900L
+        }
+        if (shouldNotify) {
             lastNotifyAt = now
+            lastNotifyText = textKey
             runCatching { nm.notify(NOTIFICATION_ID, buildNotification(st)) }
         }
-        if (isHyperOs() && nm != null) {
-            if (st.rxExpected > 0) {
-                val pct = (st.rxReceived.toFloat() / st.rxExpected * 100).toInt().coerceIn(0, 100)
-                val key = "$pct|${st.rxReceived / 1024}"
-                if (key != lastIslandKey && now - lastIslandAt >= 400L) {
-                    lastIslandKey = key
-                    lastIslandAt = now
-                    runCatching { postIsland(nm, st, pct) }
-                }
-            } else if (islandShown) {
-                clearIsland()
-            }
-        }
-    }
-
-    private fun isHyperOs(): Boolean {
-        if (!Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) &&
-            !Build.BRAND.equals("Redmi", ignoreCase = true) &&
-            !Build.BRAND.equals("Xiaomi", ignoreCase = true)
-        ) return false
-        return runCatching {
-            val clazz = Class.forName("android.os.SystemProperties")
-            val get = clazz.getMethod("get", String::class.java)
-            val ver = (get.invoke(null, "ro.mi.os.version.name") as? String).orEmpty()
-            ver.isNotEmpty() || (get.invoke(null, "ro.miui.ui.version.name") as? String).orEmpty().isNotEmpty()
-        }.getOrDefault(false)
-    }
-
-    /**
-     * Best-effort HyperOS focus notification ("超级岛"/焦点通知). Uses the documented
-     * client-side extras (`miui.focus.param` JSON + `miui.focus.pics` icon bundle).
-     * HyperOS only shows it on the island when the app has focus-notification permission;
-     * otherwise it degrades to a normal notification or is ignored — the ongoing
-     * notification above always shows the same progress.
-     */
-    private fun postIsland(nm: NotificationManager, st: BtCameraState, pct: Int) {
-        val receivedKb = st.rxReceived / 1024
-        val expectedKb = st.rxExpected / 1024
-        val speed = st.rxSpeedKbps
-        val content = if (speed > 0) "$receivedKb KB / $expectedKb KB · $speed KB/s" else "$receivedKb KB / $expectedKb KB"
-        val ticker = "正在接收照片 $pct%"
-        val root = JSONObject()
-        val p = JSONObject()
-        p.put("protocol", 1)
-        p.put("business", "transfer")
-        p.put("enableFloat", false)
-        p.put("updatable", true)
-        p.put("ticker", ticker)
-        p.put("tickerPic", "miui.focus.pic_ticker")
-        p.put("aodTitle", "NikonLink · $ticker")
-        p.put("aodPic", "miui.focus.pic_aod")
-        val textInfo = JSONObject()
-            .put("frontTitle", "NikonLink")
-            .put("title", ticker)
-            .put("content", content)
-            .put("useHighLight", false)
-        val pic = JSONObject().put("type", 1).put("pic", "miui.focus.pic_imageText")
-        val left = JSONObject()
-            .put("type", 1)
-            .put("picInfo", pic)
-            .put("textInfo", textInfo)
-            .put("miui.focus.paramtextInfo", textInfo)
-        val island = JSONObject()
-            .put("islandProperty", 1)
-            .put("bigIslandArea", JSONObject().put("imageTextInfoLeft", left).put("picInfo", pic))
-            .put("smallIslandArea", JSONObject().put("picInfo", pic))
-            .put("shareData", JSONObject().put("title", "NikonLink 蓝牙接收"))
-        p.put("param_island", island)
-        p.put(
-            "baseInfo",
-            JSONObject()
-                .put("title", "正在接收照片")
-                .put("content", content)
-                .put("colorTitle", "#FFD60A")
-                .put("type", 2),
-        )
-        p.put("hintInfo", JSONObject().put("type", 1).put("title", "$pct%"))
-        root.put("param_v2", p)
-
-        val builder = NotificationCompat.Builder(this, CHANNEL_ISLAND_ID)
-            .setSmallIcon(R.drawable.ic_stat_nikon)
-            .setContentTitle("正在接收照片")
-            .setContentText(content)
-            .setContentIntent(pendingLaunch())
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-        val picIcon = Icon.createWithResource(this, R.drawable.ic_stat_nikon)
-        val pics = Bundle().apply {
-            putParcelable("miui.focus.pic_ticker", picIcon)
-            putParcelable("miui.focus.pic_aod", picIcon)
-            putParcelable("miui.focus.pic_imageText", picIcon)
-        }
-        builder.addExtras(Bundle().apply { putBundle("miui.focus.pics", pics) })
-        val notification = builder.build()
-        notification.extras.putString("miui.focus.param", root.toString())
-        nm.notify(ISLAND_ID, notification)
-        islandShown = true
-    }
-
-    private fun clearIsland() {
-        if (!islandShown) return
-        islandShown = false
-        lastIslandKey = ""
-        runCatching { getSystemService(NotificationManager::class.java)?.cancel(ISLAND_ID) }
     }
 
     companion object {
         private const val CHANNEL_ID = "nikonlink_bt_link"
-        private const val CHANNEL_ISLAND_ID = "nikonlink_island"
+        private const val LEGACY_ISLAND_CHANNEL_ID = "nikonlink_island"
         private const val NOTIFICATION_ID = 4203
-        private const val ISLAND_ID = 4210
+        /** Metadata responses (auto-transfer list, object info) are < 1 KB; real photos are much larger. */
+        private const val PHOTO_MIN_EXPECTED = 8 * 1024
         private const val ACTION_STOP = "com.achooluv.nikonlink.geo.STOP_BT_LINK"
 
         fun start(context: Context) {

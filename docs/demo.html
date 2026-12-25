@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NikonLink 社区改版 · 交互演示</title>
+<style>
+  :root {
+    --bg: #050505;
+    --card: #1c1c1e;
+    --card2: #2c2c2e;
+    --line: rgba(255,255,255,.12);
+    --text: #f5f5f7;
+    --dim: #98989f;
+    --yellow: #ffd60a;
+    --blue: #0a84ff;
+    --green: #30d158;
+    --mint: #63e6be;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif; }
+  a { color: var(--blue); text-decoration: none; }
+  header.top { max-width: 1080px; margin: 0 auto; padding: 28px 20px 8px; }
+  header.top h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: .5px; }
+  header.top p { margin: 4px 0; color: var(--dim); font-size: 13px; line-height: 1.7; }
+  .layout { max-width: 1080px; margin: 0 auto; padding: 10px 20px 60px; display: flex; flex-wrap: wrap; gap: 34px; align-items: flex-start; }
+  /* ---------- phone ---------- */
+  .phone-wrap { flex: 0 0 auto; }
+  .phone { width: 372px; height: 770px; border-radius: 46px; background: #0a0a0b; border: 1px solid #2a2a2d;
+    box-shadow: 0 30px 80px rgba(0,0,0,.6), inset 0 0 0 6px #000; position: relative; overflow: hidden; }
+  .screen { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  .statusbar { height: 46px; flex: 0 0 auto; display: flex; align-items: flex-end; justify-content: space-between;
+    padding: 0 26px 6px; font-size: 14px; font-weight: 600; }
+  .statusbar .dots { color: var(--dim); font-weight: 400; }
+  .content { flex: 1 1 auto; overflow-y: auto; padding: 4px 16px 92px; scrollbar-width: none; }
+  .content::-webkit-scrollbar { display: none; }
+  .tabbar { position: absolute; left: 14px; right: 14px; bottom: 14px; height: 62px; border-radius: 31px;
+    background: rgba(40,40,44,.82); backdrop-filter: blur(20px); border: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-around; }
+  .tab { width: 60px; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    font-size: 11px; color: var(--dim); cursor: pointer; user-select: none; background: none; border: 0; padding: 0; }
+  .tab.on { color: var(--yellow); }
+  .tab svg { width: 22px; height: 22px; }
+  .page { display: none; }
+  .page.on { display: block; }
+  .h1 { font-size: 30px; font-weight: 800; margin: 8px 2px 14px; letter-spacing: 1px; }
+  .seg { display: flex; background: #2c2c2e; border-radius: 12px; padding: 3px; margin-bottom: 14px; }
+  .seg button { flex: 1 1 0; border: 0; background: none; color: var(--dim); font-size: 14px; padding: 9px 0;
+    border-radius: 9px; cursor: pointer; font-family: inherit; }
+  .seg button.on { background: #636366; color: #fff; font-weight: 600; }
+  .card { background: var(--card); border-radius: 18px; padding: 16px; margin-bottom: 12px; }
+  .row { display: flex; align-items: center; gap: 12px; }
+  .badge { width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+  .badge.green { background: rgba(48,209,88,.16); color: var(--green); }
+  .badge.yellow { background: rgba(255,214,10,.16); color: var(--yellow); }
+  .badge.blue { background: rgba(10,132,255,.16); color: var(--blue); }
+  .badge svg { width: 22px; height: 22px; }
+  .title-lg { font-size: 20px; font-weight: 700; }
+  .sub { font-size: 12.5px; color: var(--dim); margin-top: 2px; }
+  .btn { display: block; width: 100%; border: 0; border-radius: 15px; background: var(--card2); color: var(--text);
+    font-size: 16px; padding: 14px 0; margin-top: 10px; cursor: pointer; font-family: inherit; }
+  .btn.yellow { background: var(--yellow); color: #000; font-weight: 700; }
+  .strip-title { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+  .strip-title b { font-size: 15px; }
+  .strip-title span { color: var(--blue); font-size: 13px; cursor: pointer; }
+  .strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+  .strip::-webkit-scrollbar { display: none; }
+  .strip img { width: 88px; height: 88px; border-radius: 12px; object-fit: cover; flex: 0 0 auto; cursor: pointer;
+    border: 1px solid var(--line); }
+  .kv { display: flex; justify-content: space-between; padding: 11px 0; border-bottom: 1px solid rgba(255,255,255,.07); font-size: 14px; }
+  .kv:last-child { border-bottom: 0; }
+  .kv span:first-child { color: var(--dim); }
+  .kv span:last-child { font-weight: 600; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+  .cell { position: relative; aspect-ratio: 1/1; border-radius: 10px; overflow: hidden; background: #222; cursor: pointer; }
+  .cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cell .tag { position: absolute; left: 5px; top: 5px; background: rgba(0,0,0,.55); color: #fff; font-size: 9.5px;
+    font-weight: 700; padding: 2px 5px; border-radius: 5px; letter-spacing: .4px; }
+  .cell .name { position: absolute; left: 0; right: 0; bottom: 0; font-size: 10.5px; padding: 14px 5px 4px;
+    background: linear-gradient(transparent, rgba(0,0,0,.75)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .viewer-box { background: #000; border-radius: 18px; padding: 10px; margin-bottom: 12px; }
+  .viewer-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 10px; }
+  .viewer-head .x { font-size: 22px; color: var(--text); background: none; border: 0; cursor: pointer; }
+  .viewer-head .meta { text-align: center; }
+  .viewer-head .meta b { display: block; font-size: 16px; }
+  .viewer-head .meta span { font-size: 12px; color: var(--dim); }
+  .viewer-box img { width: 100%; border-radius: 10px; display: block; max-height: 420px; object-fit: cover; }
+  .viewer-bar { display: flex; gap: 8px; margin-top: 10px; }
+  .viewer-bar .round { width: 44px; height: 44px; border-radius: 50%; background: var(--card2); border: 0; color: var(--text); cursor: pointer; font-size: 18px; }
+  .viewer-bar .pill { flex: 1 1 auto; border-radius: 22px; background: var(--card2); border: 0; color: var(--text); font-size: 15px; cursor: pointer; }
+  /* ---------- remote (landscape) ---------- */
+  .remote { display: none; position: absolute; inset: 0; background: #000; z-index: 5; }
+  .remote.on { display: block; }
+  .remote .lv { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .92; }
+  .remote .gridlines { position: absolute; inset: 0;
+    background-image: linear-gradient(rgba(255,255,255,.35) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.35) 1px, transparent 1px);
+    background-size: 33.33% 33.33%; pointer-events: none; }
+  .rail-left { position: absolute; left: 8px; top: 8px; bottom: 8px; width: 64px; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+  .rail-left .back { width: 34px; height: 34px; border-radius: 50%; background: rgba(0,0,0,.55); border: 0; color: #fff; font-size: 16px; cursor: pointer; }
+  .pchip { width: 64px; border-radius: 12px; background: rgba(0,0,0,.55); text-align: center; padding: 4px 2px; }
+  .pchip i { display: block; font-style: normal; font-size: 9.5px; color: var(--dim); }
+  .pchip b { display: block; font-size: 13px; font-weight: 700; }
+  .pchip.sel { outline: 1.5px solid var(--yellow); }
+  .rail-right { position: absolute; right: 8px; top: 8px; bottom: 8px; width: 70px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; }
+  .rbtn { width: 36px; height: 36px; border-radius: 50%; background: rgba(0,0,0,.55); border: 0; color: #fff; font-size: 16px; cursor: pointer; }
+  .shutter { width: 58px; height: 58px; border-radius: 50%; border: 3px solid #fff; background: rgba(255,255,255,.92); cursor: pointer;
+    box-shadow: 0 0 0 4px rgba(0,0,0,.35); }
+  .wheel-hint { position: absolute; left: 80px; right: 86px; bottom: 10px; text-align: center; font-size: 11px; color: rgba(255,255,255,.75);
+    text-shadow: 0 1px 3px #000; }
+  /* ---------- right column ---------- */
+  .side { flex: 1 1 420px; min-width: 300px; }
+  .side h2 { font-size: 18px; margin: 0 0 10px; }
+  .side h3 { font-size: 15px; margin: 22px 0 8px; color: var(--yellow); }
+  .side p, .side li { color: #c7c7cc; font-size: 13.5px; line-height: 1.75; }
+  .side ul { padding-left: 20px; margin: 6px 0; }
+  .feature { background: var(--card); border-radius: 16px; padding: 14px 16px; margin-bottom: 10px; border: 1px solid rgba(255,255,255,.06); }
+  .feature b { font-size: 14px; }
+  .feature span { display: block; color: var(--dim); font-size: 12.5px; line-height: 1.7; margin-top: 3px; }
+  .flow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0 2px; font-size: 12px; }
+  .flow i { font-style: normal; background: var(--card2); border-radius: 8px; padding: 5px 8px; }
+  .flow em { font-style: normal; color: var(--dim); }
+  .note { font-size: 12px; color: var(--dim); margin-top: 14px; line-height: 1.7; }
+  @media (max-width: 860px) { .layout { justify-content: center; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>NikonLink <span style="color:var(--yellow)">社区改版</span> · 交互演示</h1>
+  <p>这个页面是一个可点击的演示（示例 APP）：手机框可以切换底部标签、点缩略图、进入遥控。所有照片都是网上找的占位示例图（<a href="https://picsum.photos" target="_blank" rel="noopener">Lorem Picsum</a>），不是真实用户照片。</p>
+  <p>重点演示：<b>蓝牙（BLE 待命 + 经典蓝牙 SPP 自动收 2MP / BLE 唤醒相机 Wi‑Fi 传原图）</b> 和 <b>遥控拍摄</b>。</p>
+</header>
+
+<div class="layout">
+  <div class="phone-wrap">
+    <div class="phone" id="phone">
+      <div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="dots">5G · 84%</span></div>
+        <div class="content" id="content">
+
+          <!-- ================= 连接 ================= -->
+          <div class="page on" id="page-connect">
+            <div class="h1">连接</div>
+            <div class="seg" id="seg-conn">
+              <button class="on" data-mode="bt">蓝牙</button>
+              <button data-mode="ap">热点</button>
+              <button data-mode="sta">同网</button>
+            </div>
+
+            <!-- 蓝牙 -->
+            <div id="conn-bt">
+              <div class="card">
+                <div class="row">
+                  <div class="badge green">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12l4.5 4.5L19 7"/></svg>
+                  </div>
+                  <div>
+                    <div class="title-lg">待命中</div>
+                    <div class="sub">DDDD_8046919</div>
+                  </div>
+                </div>
+              </div>
+              <div class="card">
+                <div class="strip-title"><b>最近收到</b><span id="view-all">5 张 · 查看全部 ›</span></div>
+                <div class="strip" id="recent-strip">
+                  <img src="demo/img/recent-01.jpg" alt="示例照片 1" data-open="demo/img/recent-01.jpg">
+                  <img src="demo/img/recent-02.jpg" alt="示例照片 2" data-open="demo/img/recent-02.jpg">
+                  <img src="demo/img/recent-03.jpg" alt="示例照片 3" data-open="demo/img/recent-03.jpg">
+                  <img src="demo/img/recent-04.jpg" alt="示例照片 4" data-open="demo/img/recent-04.jpg">
+                  <img src="demo/img/recent-05.jpg" alt="示例照片 5" data-open="demo/img/recent-05.jpg">
+                </div>
+              </div>
+              <button class="btn">断开蓝牙</button>
+              <button class="btn" id="wake-wifi">通过蓝牙开启相机 Wi‑Fi 传图</button>
+              <button class="btn">重新配对相机</button>
+              <button class="btn">解除配对…</button>
+            </div>
+
+            <!-- 热点 -->
+            <div id="conn-ap" style="display:none">
+              <div class="card">
+                <div class="row">
+                  <div class="badge green">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12l4.5 4.5L19 7"/></svg>
+                  </div>
+                  <div>
+                    <div class="title-lg">Z6II</div>
+                    <div class="sub">已连接相机 Wi‑Fi</div>
+                  </div>
+                </div>
+              </div>
+              <div class="card">
+                <div class="row" style="margin-bottom:4px">
+                  <div style="flex:1">
+                    <div class="title-lg" style="font-size:18px">Z6II</div>
+                    <div class="sub">固件 V1.70</div>
+                  </div>
+                  <div style="font-weight:700">60%</div>
+                </div>
+                <div class="kv"><span>镜头</span><span>NIKKOR Z 24‑70mm f/4 S</span></div>
+                <div class="kv"><span>光圈/焦距</span><span>f/4.5 · 24mm</span></div>
+                <div class="kv"><span>传输分块</span><span>32 MiB</span></div>
+                <div class="kv"><span>断点续传</span><span>支持</span></div>
+                <div class="kv"><span>存储卡剩余</span><span>113.62 GB / 116.3 GB</span></div>
+              </div>
+              <button class="btn yellow" id="to-remote">进入遥控拍摄</button>
+              <button class="btn">断开连接</button>
+            </div>
+
+            <!-- 同网 -->
+            <div id="conn-sta" style="display:none">
+              <div class="card">
+                <div class="row">
+                  <div class="badge blue">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9c5-4 11-4 16 0M7 13c3-2.5 7-2.5 10 0M10 17c1.3-1 2.7-1 4 0"/><circle cx="12" cy="20" r="1.2" fill="currentColor"/></svg>
+                  </div>
+                  <div>
+                    <div class="title-lg">同网</div>
+                    <div class="sub">相机与手机连接同一 Wi‑Fi 后扫描局域网</div>
+                  </div>
+                </div>
+              </div>
+              <button class="btn yellow">扫描并连接</button>
+              <button class="btn">手动 IP</button>
+            </div>
+          </div>
+
+          <!-- ================= 浏览 ================= -->
+          <div class="page" id="page-browse">
+            <div class="h1">浏览</div>
+            <div class="seg" id="seg-browse">
+              <button class="on" data-mode="card">相机卡</button>
+              <button data-mode="local">本机</button>
+            </div>
+            <div id="browse-card">
+              <div class="sub" style="margin: 0 2px 10px">64 个文件 · 点击查看大图</div>
+              <div class="grid3" id="grid-camera"></div>
+            </div>
+            <div id="browse-local" style="display:none">
+              <div class="sub" style="margin: 0 2px 10px">本机相册 · 蓝牙接收与已导入照片</div>
+              <div class="grid3" id="grid-local"></div>
+            </div>
+          </div>
+
+          <!-- ================= 查看器 ================= -->
+          <div class="page" id="page-viewer">
+            <div class="viewer-box">
+              <div class="viewer-head">
+                <button class="x" id="viewer-close">×</button>
+                <div class="meta"><b id="viewer-name">_AHI1232_2MP.jpg</b><span id="viewer-meta">2 / 50 · 529 KB · 已接收</span></div>
+                <span style="font-size:18px">⤴</span>
+              </div>
+              <img id="viewer-img" src="demo/img/viewer.jpg" alt="示例大图">
+              <div class="viewer-bar">
+                <button class="round" title="旋转">↻</button>
+                <button class="pill">🎨 云创</button>
+              </div>
+            </div>
+            <div class="sub" style="text-align:center">支持左右滑动切换 · 双指缩放 · 双击放大 · 拖动平移</div>
+          </div>
+
+          <!-- ================= 云创 ================= -->
+          <div class="page" id="page-cloud">
+            <div class="h1">云创</div>
+            <div class="sub" style="margin:-6px 2px 12px">151 个官方滤镜 · 实时预览</div>
+            <div class="grid3" id="grid-cloud"></div>
+          </div>
+
+          <!-- ================= 设置 ================= -->
+          <div class="page" id="page-settings">
+            <div class="h1">设置</div>
+            <div class="card">
+              <div class="kv" style="border-bottom:1px solid rgba(255,255,255,.07)"><span>💾 存储</span><span>Pictures / Movies ›</span></div>
+              <div class="kv"><span>🛠 诊断</span><span>复制诊断信息 ›</span></div>
+            </div>
+            <div class="card">
+              <div style="font-size:17px;font-weight:700;margin-bottom:6px">NikonLink <span style="font-size:11px;background:rgba(255,214,10,.2);color:var(--yellow);padding:2px 6px;border-radius:6px;vertical-align:middle">社区改版</span></div>
+              <div class="sub" style="margin-bottom:10px">v0.7.0 · Apple 风格界面 · 蓝牙 2MP JPG 自动接收 · Wi‑Fi 遥控拍摄</div>
+              <div class="kv"><span>项目主页</span><span>github.com/Ahihaya/NikonLink</span></div>
+              <div class="kv"><span>问题反馈</span><span>github.com/Ahihaya/NikonLink/issues</span></div>
+              <div class="kv"><span>更新来源</span><span>本仓库 Releases</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 遥控（横屏） -->
+        <div class="remote" id="remote">
+          <img class="lv" src="demo/img/liveview.jpg" alt="实时取景示例">
+          <div class="gridlines"></div>
+          <div class="rail-left">
+            <button class="back" id="remote-back" title="返回">←</button>
+            <div class="pchip"><i>挡位</i><b>A</b></div>
+            <div class="pchip sel"><i>快门</i><b>1/400</b></div>
+            <div class="pchip"><i>ISO</i><b>2500</b></div>
+            <div class="pchip"><i>光圈</i><b>f/4.0</b></div>
+            <div class="pchip"><i>曝光补</i><b>+0.0</b></div>
+            <div class="pchip"><i>白平衡</i><b>自动</b></div>
+            <div class="pchip"><i>对焦模式</i><b>AF‑C</b></div>
+            <div class="pchip"><i>对焦区域</i><b>宽L人</b></div>
+          </div>
+          <div class="rail-right">
+            <button class="rbtn" title="延迟拍摄">⏱</button>
+            <button class="shutter" title="快门（长按连拍）"></button>
+            <button class="rbtn" title="网格线">▦</button>
+          </div>
+          <div class="wheel-hint">点取景画面即可对焦 · 点左侧参数弹出横向滚轮（逐格吸附）</div>
+        </div>
+
+        <!-- 底部标签栏 -->
+        <nav class="tabbar" id="tabbar">
+          <button class="tab on" data-tab="connect">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></svg>
+            连接
+          </button>
+          <button class="tab" data-tab="browse">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4 4 3 3-2 4 3"/></svg>
+            浏览
+          </button>
+          <button class="tab" data-tab="remote">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13.5" r="3.4"/></svg>
+            遥控
+          </button>
+          <button class="tab" data-tab="cloud">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a9 9 0 1 0 0 18c1.4 0 2.2-.8 2.2-1.8 0-.7-.3-1.1-.6-1.6-.3-.4-.5-.8-.5-1.4 0-1 .8-1.8 1.8-1.8H16a5 5 0 0 0 5-5C21 6 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>
+            云创
+          </button>
+          <button class="tab" data-tab="settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8l1.2 2.4 2.7-.4.6 2.6 2.4 1.3-1 2.5 1 2.5-2.4 1.3-.6 2.6-2.7-.4L12 21.2l-1.2-2.4-2.7.4-.6-2.6-2.4-1.3 1-2.5-1-2.5 2.4-1.3.6-2.6 2.7.4z"/></svg>
+            设置
+          </button>
+        </nav>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 说明 ================= -->
+  <div class="side">
+    <h2>蓝牙 · 新功能</h2>
+    <div class="feature"><b>BLE 低功耗常驻待命</b><span>一条 BLE 连接 + 每 2.5 秒读一次 0x2008 控制点；相机不在时退避重连（8/16/24/32 秒），不持续扫描。</span></div>
+    <div class="feature"><b>相机标记 → 经典蓝牙自动收 2MP JPG</b><span>相机上「选择发送到智能设备」后，App 作为 RFCOMM 服务器接住相机回连，经 LSS 认证用 PTP over SPP 拉取 2MP（约 800–940 KB，~100 KB/s），存到 <code>Pictures/NikonLink</code>，随后自动回到 BLE 待命。</span></div>
+    <div class="feature"><b>最近收到（可点击）</b><span>连接页缩略图条横向滑动；点缩略图跳「浏览 → 本机」并直接打开那张照片；点「查看全部 ›」打开本机列表。</span></div>
+    <div class="feature"><b>通过蓝牙唤醒相机 Wi‑Fi 传图</b><span>BLE 已连接时写 0x2005=0x01，相机会起一个 <code>&lt;SSID&gt;_SnapBridge</code> 热点（Z 6II 实测）；App 自动识别后缀、加入并走 PTP/IP，用 Wi‑Fi 速度下载原图/RAW（本机实测 ~1.5–2 MiB/s，54 Mbps 802.11g 链路），断开时写 0x2005=0x80 关热点并回 BLE 待命。</span></div>
+    <div class="flow"><i>BLE 待命</i><em>→</em><i>点「通过蓝牙开启相机 Wi‑Fi 传图」</i><em>→</em><i>0x2005=0x01</i><em>→</em><i>相机起 …_SnapBridge 热点</i><em>→</em><i>自动加入</i><em>→</em><i>PTP/IP 下 NEF</i><em>→</em><i>断开 → 0x2005=0x80</i><em>→</em><i>BLE 待命</i></div>
+
+    <h3>遥控拍摄 · 新功能</h3>
+    <div class="feature"><b>横屏左右侧栏，中央纯取景</b><span>左侧竖排专业模式参数（挡位 / 快门 / ISO / 光圈 / 曝光补偿 / 白平衡 / 对焦模式 / 对焦区域 / 人脸检测 / 驱动模式），点参数弹横向逐格吸附滚轮。</span></div>
+    <div class="feature"><b>快门 0xD100 厂商属性</b><span>快门值 = (分子 &lt;&lt; 16) | 分母（1/125 = 0x0001007D），即使描述符只读也尝试写入，被拒自动回退并提示。</span></div>
+    <div class="feature"><b>对焦区域 0xD05D + 点屏对焦</b><span>按相机描述符枚举显示；切换对焦模式后立即重读选项；点取景画面即可对焦（56dp 角括号对焦框），支持人脸检测 0xD09D。</span></div>
+    <div class="feature"><b>工具</b><span>网格线、峰值对焦、间隔拍摄、延迟拍摄、长按连拍、画质；实时取景默认「高画质」。</span></div>
+
+    <p class="note">演示交互：手机框底部标签可切换；「连接」里分段可切 蓝牙 / 热点 / 同网；点「最近收到」缩略图或「查看全部」会跳到「浏览 → 本机」并在查看器打开示例图；在「热点」里点「进入遥控拍摄」进入横屏遥控演示（左上 ← 返回）。<br>
+    本页所有照片均为 Lorem Picsum 的在线示例图片，已随仓库放在 <code>docs/demo/img/</code>，仅用于演示界面，不代表真实拍摄内容。</p>
+  </div>
+</div>
+
+<script>
+(function () {
+  var phone = document.getElementById('phone');
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $all(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+
+  // --- bottom tabs ---
+  var tabs = $all('#tabbar .tab');
+  var pages = { connect: $('#page-connect'), browse: $('#page-browse'), cloud: $('#page-cloud'), settings: $('#page-settings'), viewer: $('#page-viewer') };
+  var remote = $('#remote');
+  function show(tabName) {
+    remote.classList.remove('on');
+    tabs.forEach(function (t) { t.classList.toggle('on', t.dataset.tab === tabName); });
+    Object.keys(pages).forEach(function (k) { pages[k].classList.toggle('on', k === tabName); });
+    if (tabName === 'remote') remote.classList.add('on');
+    document.getElementById('content').scrollTop = 0;
+  }
+  tabs.forEach(function (t) { t.addEventListener('click', function () { show(t.dataset.tab); }); });
+
+  // --- connect segments ---
+  $all('#seg-conn button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      $all('#seg-conn button').forEach(function (x) { x.classList.toggle('on', x === b); });
+      ['bt', 'ap', 'sta'].forEach(function (m) { $('#conn-' + m).style.display = (m === b.dataset.mode) ? '' : 'none'; });
+    });
+  });
+  $('#to-remote').addEventListener('click', function () { show('remote'); });
+  $('#remote-back').addEventListener('click', function () { show('connect'); });
+  $('#wake-wifi').addEventListener('click', function () {
+    // demo: jump to the Wi-Fi (热点) panel, like the real app after the wake write succeeds
+    $all('#seg-conn button').forEach(function (x) { x.classList.toggle('on', x.dataset.mode === 'ap'); });
+    ['bt', 'ap', 'sta'].forEach(function (m) { $('#conn-' + m).style.display = (m === 'ap') ? '' : 'none'; });
+  });
+
+  // --- browse grids (sample images) ---
+  var camNames = ['_AHI1231.NEF','_AHI1232.NEF','_AHI1233.JPG','_AHI1230.NEF','_AHI1229.JPG','_AHI1228.NEF','_AHI1227.JPG','_AHI1226.NEF','_AHI1225.JPG'];
+  var camTags = ['RAW','RAW','JPG','RAW','JPG','RAW','JPG','RAW','JPG'];
+  var gridCam = document.getElementById('grid-camera');
+  camNames.forEach(function (n, i) {
+    var d = document.createElement('div');
+    d.className = 'cell';
+    d.innerHTML = '<img src="demo/img/browse-0' + (i + 1) + '.jpg" alt="示例照片"><span class="tag">' + camTags[i] + '</span><span class="name">' + n + '</span>';
+    d.addEventListener('click', function () {
+      document.getElementById('viewer-img').src = 'demo/img/browse-0' + (i + 1) + '.jpg';
+      document.getElementById('viewer-name').textContent = n;
+      document.getElementById('viewer-meta').textContent = (i + 1) + ' / ' + camNames.length + ' · 相机卡';
+      show('viewer');
+    });
+    gridCam.appendChild(d);
+  });
+  var gridLocal = document.getElementById('grid-local');
+  for (var i = 1; i <= 5; i++) {
+    (function (k) {
+      var d = document.createElement('div');
+      d.className = 'cell';
+      d.innerHTML = '<img src="demo/img/recent-0' + k + '.jpg" alt="示例照片"><span class="name">_AHI122' + (9 - k) + '_2MP.jpg</span>';
+      d.addEventListener('click', function () { openViewer('demo/img/recent-0' + k + '.jpg'); });
+      gridLocal.appendChild(d);
+    })(i);
+  }
+  var gridCloud = document.getElementById('grid-cloud');
+  var cloudNames = ['Mellow Glow','La Mer','Blue Hour','Pure Pale','Golden Pine','Soft Days','City Film','Warm Kodak','Misty Sea'];
+  for (var i = 0; i < 9; i++) {
+    (function (k) {
+      var d = document.createElement('div');
+      d.className = 'cell';
+      d.innerHTML = '<img src="demo/img/browse-0' + (k + 1) + '.jpg" alt="滤镜示例"><span class="name">' + cloudNames[k] + '</span>';
+      gridCloud.appendChild(d);
+    })(i);
+  }
+
+  // --- browse segment ---
+  $all('#seg-browse button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      $all('#seg-browse button').forEach(function (x) { x.classList.toggle('on', x === b); });
+      $('#browse-card').style.display = (b.dataset.mode === 'card') ? '' : 'none';
+      $('#browse-local').style.display = (b.dataset.mode === 'local') ? '' : 'none';
+    });
+  });
+
+  function openViewer(src) {
+    document.getElementById('viewer-img').src = src;
+    document.getElementById('viewer-name').textContent = '_AHI1232_2MP.jpg';
+    document.getElementById('viewer-meta').textContent = '5 / 50 · 529 KB · 已接收';
+    show('viewer');
+  }
+  // recent strip click -> 本机 viewer
+  $all('#recent-strip img').forEach(function (img) {
+    img.addEventListener('click', function () { openViewer(img.getAttribute('data-open')); });
+  });
+  $('#view-all').addEventListener('click', function () {
+    show('browse');
+    $all('#seg-browse button').forEach(function (x) { x.classList.toggle('on', x.dataset.mode === 'local'); });
+    $('#browse-card').style.display = 'none';
+    $('#browse-local').style.display = '';
+  });
+  $('#viewer-close').addEventListener('click', function () {
+    show('browse');
+    $all('#seg-browse button').forEach(function (x) { x.classList.toggle('on', x.dataset.mode === 'local'); });
+    $('#browse-card').style.display = 'none';
+    $('#browse-local').style.display = '';
+  });
+})();
+</script>
+</body>
+</html>

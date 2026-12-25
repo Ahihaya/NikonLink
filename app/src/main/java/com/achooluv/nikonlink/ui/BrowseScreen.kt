@@ -196,8 +196,16 @@ private fun buildItems(source: List<CameraFile>): List<LibraryItem> =
         }
         .sortedByDescending { it.primary.handle }
 
+/** Jump request from another tab into 浏览 → 本机 (optionally opening one photo). */
+data class BrowseLocalJump(val uri: String?, val id: Int)
+
 @Composable
-fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> Unit) {
+fun BrowseScreen(
+    repo: NikonLinkRepository,
+    onFilterImage: (android.net.Uri) -> Unit,
+    localJump: BrowseLocalJump? = null,
+    onLocalJumpConsumed: () -> Unit = {},
+) {
     val state by repo.state.collectAsStateWithLifecycle()
     val files by repo.files.collectAsStateWithLifecycle()
     val busy by repo.libraryBusy.collectAsStateWithLifecycle()
@@ -215,6 +223,15 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     var viewMode by remember { mutableStateOf(BrowseView.CAMERA) }
+    var localOpenUri by remember { mutableStateOf<String?>(null) }
+    var localRefresh by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(localJump?.id) {
+        val jump = localJump ?: return@LaunchedEffect
+        viewMode = BrowseView.LOCAL
+        localOpenUri = jump.uri
+        localRefresh++
+        onLocalJumpConsumed()
+    }
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var timeFilter by remember { mutableStateOf(LibraryTimeFilter.ALL) }
     var filterMenu by remember { mutableStateOf(false) }
@@ -427,7 +444,13 @@ fun BrowseScreen(repo: NikonLinkRepository, onFilterImage: (android.net.Uri) -> 
                 label = "browseView",
             ) { mode ->
             if (mode == BrowseView.LOCAL) {
-                LocalGallery(Modifier.fillMaxSize(), onOpenFilter = onFilterImage)
+                LocalGallery(
+                    Modifier.fillMaxSize(),
+                    refreshKey = localRefresh,
+                    onOpenFilter = onFilterImage,
+                    initialOpenUri = localOpenUri,
+                    onInitialOpenConsumed = { localOpenUri = null },
+                )
             } else if (!connected) {
                 EmptyState("先连接相机", "连接成功后，这里会显示存储卡里的照片、视频与 RAW。")
             } else if (visible.isEmpty() && busy) {

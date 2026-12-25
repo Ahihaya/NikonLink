@@ -26,6 +26,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -113,6 +114,7 @@ fun ConnectScreen(
     repo: NikonLinkRepository,
     onRemote: () -> Unit,
     onOpenConnectionMethod: () -> Unit,
+    onOpenLocal: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val state by repo.state.collectAsStateWithLifecycle()
@@ -141,6 +143,9 @@ fun ConnectScreen(
     var manualDialog by remember { mutableStateOf(false) }
     var showPairing by remember { mutableStateOf(false) }
     var showUnpairDialog by remember { mutableStateOf(false) }
+    var showWakeWifiDialog by remember { mutableStateOf(false) }
+    var wakeSsid by remember { mutableStateOf("") }
+    var wakePass by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<ConnectPending?>(null) }
 
     val blePermissions = remember {
@@ -208,6 +213,17 @@ fun ConnectScreen(
         val wifiMode = if (linkMode == LinkMode.STA) ConnectMode.STA else ConnectMode.AP
         if (linkMode != LinkMode.BT && settings.mode.value != wifiMode) settings.setMode(wifiMode)
     }
+    // Once a BLE-woken (or manual) Wi-Fi connection is up, show the Wi-Fi panel with its
+    // download / remote / disconnect controls instead of the passive Bluetooth card.
+    LaunchedEffect(connected) {
+        if (connected && linkMode == LinkMode.BT) linkMode = LinkMode.AP
+    }
+    LaunchedEffect(state) {
+        val err = state as? ConnState.Error
+        if (err != null && err.message.contains("蓝牙唤醒")) {
+            Toast.makeText(context, err.message, Toast.LENGTH_LONG).show()
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("连接")
@@ -270,6 +286,14 @@ fun ConnectScreen(
                             // Restore the persistent BLE link (also resumes GPS geotagging) and auto receive.
                             bt.setAutoReceive(true)
                             ble.setEnabled(true)
+                        },
+                        onOpenRecent = onOpenLocal,
+                        onWakeWifi = {
+                            // Always confirm SSID/password once: a stale saved passphrase would
+                            // otherwise fail silently with no way to correct it.
+                            wakeSsid = repo.wifi.baseCameraSsid(settings.lastSsid.trim())
+                            wakePass = settings.lastPassphrase
+                            showWakeWifiDialog = true
                         },
                     )
                     LinkMode.AP, LinkMode.STA -> WifiSection(
@@ -362,6 +386,66 @@ fun ConnectScreen(
             },
         )
     }
+    if (showWakeWifiDialog) {
+        AlertDialog(
+            onDismissRequest = { showWakeWifiDialog = false },
+            containerColor = InkRaised,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("通过蓝牙开启相机 Wi-Fi", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "App 会通过 BLE 让相机启动自己的 Wi-Fi 热点（0x2005=0x01），再自动加入该热点，用 Wi-Fi 速度下载原图/RAW 或进入遥控拍摄。结束后会自动通知相机关闭热点并恢复蓝牙待命。",
+                        color = PaperDim,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
+                    OutlinedTextField(
+                        value = wakeSsid,
+                        onValueChange = { wakeSsid = it },
+                        label = { Text("相机热点 SSID", fontSize = 12.sp) },
+                        placeholder = { Text("NIKON_Z6II_12345678", fontSize = 12.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = wakePass,
+                        onValueChange = { wakePass = it },
+                        label = { Text("相机热点密码（8 位数字）", fontSize = 12.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "在相机菜单「连接至智能设备 → Wi-Fi 连接」界面可以看到 SSID 与密码（只需填一次，之后会记住）。",
+                        color = PaperDim,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = wakeSsid.isNotBlank() && wakePass.isNotBlank(),
+                    onClick = {
+                        val ssid = wakeSsid.trim()
+                        val pass = wakePass.trim()
+                        showWakeWifiDialog = false
+                        settings.lastSsid = ssid
+                        settings.lastPassphrase = pass
+                        // Show the Wi-Fi panel right away so the wake/join progress and any
+                        // error message are visible instead of the passive Bluetooth card.
+                        linkMode = LinkMode.AP
+                        repo.connectViaBleWifi(ssid, pass)
+                    },
+                ) { Text("开启并连接", color = NikonYellow, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWakeWifiDialog = false }) { Text("取消", color = PaperDim) }
+            },
+        )
+    }
 }
 
 private fun runConnectAction(context: android.content.Context, ble: NikonBleManager, action: ConnectPending) {
@@ -444,6 +528,8 @@ private fun BluetoothSection(
     onEnableBluetooth: () -> Unit,
     onDisconnect: () -> Unit,
     onResumeReceive: () -> Unit,
+    onOpenRecent: (String?) -> Unit,
+    onWakeWifi: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
         val scanning = bleState.phase == BlePhase.Scanning
@@ -565,7 +651,7 @@ private fun BluetoothSection(
             else -> {
                 if (btState.savedImages.isNotEmpty() && !receiving && !paused) {
                     Spacer(Modifier.height(14.dp))
-                    RecentBtPhotos(btState.savedImages)
+                    RecentBtPhotos(btState.savedImages, onOpen = onOpenRecent)
                     Spacer(Modifier.height(12.dp))
                 }
                 if (pairing) {
@@ -580,6 +666,12 @@ private fun BluetoothSection(
                     IosSecondaryButton(text = "重新连接蓝牙", enabled = true, onClick = onRetry)
                 }
                 if (!pairing) {
+                    Spacer(Modifier.height(10.dp))
+                    IosSecondaryButton(
+                        text = "通过蓝牙开启相机 Wi-Fi 传图",
+                        enabled = true,
+                        onClick = onWakeWifi,
+                    )
                     Spacer(Modifier.height(10.dp))
                     IosSecondaryButton(
                         text = if (showPairing || scanning) "收起配对" else if (bleState.pairingIncomplete) "继续配对 / 重新配对" else "重新配对相机",
@@ -640,10 +732,20 @@ private fun BluetoothSection(
     }
 }
 @Composable
-private fun RecentBtPhotos(images: List<com.achooluv.nikonlink.geo.BtSavedImage>) {
+private fun RecentBtPhotos(
+    images: List<com.achooluv.nikonlink.geo.BtSavedImage>,
+    onOpen: (String?) -> Unit,
+) {
     val context = LocalContext.current
     NikonCard(contentPadding = 14) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onOpen(null) }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 "最近收到",
                 color = Paper,
@@ -651,11 +753,21 @@ private fun RecentBtPhotos(images: List<com.achooluv.nikonlink.geo.BtSavedImage>
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
-            Text("${images.size} 张", color = PaperDim, fontSize = 12.sp)
+            Text(
+                "${images.size} 张 · 查看全部 ›",
+                color = SystemBlue,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            images.take(5).forEach { image ->
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            images.forEach { image ->
                 val bmp by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
                     initialValue = null,
                     image.uri,
@@ -671,7 +783,8 @@ private fun RecentBtPhotos(images: List<com.achooluv.nikonlink.geo.BtSavedImage>
                 Box(
                     Modifier
                         .size(86.dp)
-                        .clip(RoundedCornerShape(10.dp)),
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpen(image.uri) },
                 ) {
                     val bitmap = bmp
                     if (bitmap != null) {

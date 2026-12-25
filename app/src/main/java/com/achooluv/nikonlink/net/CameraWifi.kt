@@ -8,6 +8,7 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.IOException
 import kotlin.coroutines.resume
@@ -83,6 +84,47 @@ class CameraWifi(private val context: Context) {
     /** True for the access points Nikon bodies announce ("NIKON_..."). */
     fun looksLikeCamera(ssid: String?): Boolean =
         ssid?.uppercase()?.contains("NIKON") == true
+
+    /** Strips the "_SnapBridge" suffix Nikon appends to the BLE-woken AP name. */
+    fun baseCameraSsid(ssid: String): String {
+        val trimmed = ssid.trim()
+        return if (trimmed.endsWith(SNAPBRIDGE_SUFFIX, ignoreCase = true)) {
+            trimmed.dropLast(SNAPBRIDGE_SUFFIX.length)
+        } else {
+            trimmed
+        }
+    }
+
+    /**
+     * The AP a BLE-woken camera (0x2005=0x01) brings up is named "<SSID>_SnapBridge"
+     * (observed on Z 6II), with the same WPA2 passphrase as the normal camera hotspot.
+     * Waits for it to show up in scan results; falls back to the plain SSID when only
+     * that one is visible, otherwise assumes the SnapBridge variant.
+     */
+    suspend fun awaitWakeSsid(baseSsid: String, timeoutMs: Long = 8_000): String {
+        val base = baseCameraSsid(baseSsid)
+        val snap = base + SNAPBRIDGE_SUFFIX
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var prompted = false
+        var sawBase = false
+        while (System.currentTimeMillis() < deadline) {
+            val names = runCatching {
+                @Suppress("DEPRECATION")
+                context.getSystemService(WifiManager::class.java)?.scanResults?.mapNotNull { it.SSID }
+            }.getOrNull().orEmpty()
+            if (names.any { it.equals(snap, ignoreCase = true) }) return snap
+            if (names.any { it.equals(base, ignoreCase = true) }) sawBase = true
+            if (!prompted) {
+                prompted = true
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    context.getSystemService(WifiManager::class.java)?.startScan()
+                }
+            }
+            delay(500)
+        }
+        return if (sawBase) base else snap
+    }
 
     /**
      * Finds the [Network] for the Wi-Fi the phone is currently associated with, so
@@ -196,5 +238,7 @@ class CameraWifi(private val context: Context) {
     companion object {
         /** Camera APs assign themselves this address when they host the network. */
         const val DEFAULT_CAMERA_HOST = "192.168.1.1"
+        /** Suffix of the Wi-Fi AP a camera brings up when woken over BLE (0x2005=0x01). */
+        const val SNAPBRIDGE_SUFFIX = "_SnapBridge"
     }
 }

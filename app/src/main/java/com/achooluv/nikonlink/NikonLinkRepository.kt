@@ -14,6 +14,8 @@ import com.achooluv.nikonlink.data.TransferQuality
 import com.achooluv.nikonlink.data.shareJpegName
 import com.achooluv.nikonlink.net.CameraWifi
 import com.achooluv.nikonlink.net.LanScanner
+import com.achooluv.nikonlink.geo.BluetoothCameraManager
+import com.achooluv.nikonlink.geo.NikonBleManager
 import com.achooluv.nikonlink.ptp.Ptp
 import com.achooluv.nikonlink.ptp.PtpEvent
 import com.achooluv.nikonlink.ptp.PtpIpClient
@@ -87,6 +89,9 @@ class NikonLinkRepository private constructor(private val app: Application) {
 
     val wifi = CameraWifi(app)
     private val downloader = Downloader(app, settings)
+    /** True while the camera Wi-Fi AP was woken through BLE (0x2005=0x01). */
+    @Volatile private var wifiWokenByBle = false
+    private var bleWakeJob: Job? = null
     // Stable identity: the camera remembers the pairing by this name, so it must not
     // change between versions (the version used to be part of it).
     private val client = PtpIpClient("NikonLink (Android)")
@@ -1617,7 +1622,54 @@ class NikonLinkRepository private constructor(private val app: Application) {
                 ConnectionService.stop(app)
                 wifi.releaseLock()
                 runCatching { wifi.release() }
+                finishBleWifiWake()
             }
+        }
+    }
+
+    /**
+     * Wakes the camera's Wi-Fi access point over the authenticated BLE link (0x2005=0x01,
+     * the same switch SnapBridge uses), then joins that AP and reaches PTP/IP over Wi-Fi
+     * (~1–1.5 MiB/s) while keeping Bluetooth quiet during the transfer.
+     */
+    fun connectViaBleWifi(ssid: String, passphrase: String) {
+        if (bleWakeJob?.isActive == true) return
+        val targetSsid = wifi.baseCameraSsid(ssid)
+        if (targetSsid.isBlank()) return
+        bleWakeJob = scope.launch {
+            val ble = NikonBleManager.get(app)
+            _state.value = ConnState.Connecting("正在通过蓝牙唤醒相机 Wi-Fi…")
+            Diagnostics.log("蓝牙唤醒相机 Wi-Fi：目标 SSID=$targetSsid")
+            val ok = withTimeoutOrNull(25_000L) { ble.requestWifiMode() } ?: false
+            if (!ok) {
+                Diagnostics.log("蓝牙唤醒相机 Wi-Fi 失败：相机 BLE 未连接或未响应")
+                _state.value = ConnState.Error("蓝牙唤醒相机 Wi-Fi 失败：请确认相机蓝牙已连接，且相机 Wi-Fi 已启用")
+                return@launch
+            }
+            settings.lastSsid = targetSsid
+            settings.lastPassphrase = passphrase
+            wifiWokenByBle = true
+            // Keep BLE quiet while the phone joins the AP and transfers over Wi-Fi.
+            runCatching { BluetoothCameraManager.get(app).setWifiHold(true) }
+            ble.setWifiQuiet(true)
+            // The BLE-woken AP is "<SSID>_SnapBridge" on Z 6II (same passphrase).
+            val wakeSsid = wifi.awaitWakeSsid(targetSsid)
+            Diagnostics.log("蓝牙唤醒相机 Wi-Fi：加入热点 $wakeSsid")
+            connect(ssid = wakeSsid, passphrase = passphrase, host = null, mode = ConnectMode.AP)
+        }
+    }
+
+    /** After a BLE-woken Wi-Fi session ends: release Wi-Fi, bring BLE back, tell camera to stop its AP. */
+    private fun finishBleWifiWake() {
+        if (!wifiWokenByBle) return
+        wifiWokenByBle = false
+        scope.launch {
+            delay(500)
+            runCatching { BluetoothCameraManager.get(app).setWifiHold(false) }
+            val ble = NikonBleManager.get(app)
+            ble.setWifiQuiet(false)
+            val ok = runCatching { ble.releaseCameraWifiMode() }.getOrDefault(false)
+            Diagnostics.log("相机 Wi-Fi 会话结束：0x2005=0x80 关闭热点 ${if (ok) "成功" else "未确认"}")
         }
     }
 
@@ -1688,6 +1740,8 @@ class NikonLinkRepository private constructor(private val app: Application) {
         // session behind it can leave the camera's session open.
         val pendingLibrary = cancelLibraryJobs()
         connectJob?.cancel()
+        bleWakeJob?.cancel()
+        bleWakeJob = null
         reconnectJob?.cancel()
         reconnectJob = null
         keepAliveJob?.cancel()
@@ -1728,6 +1782,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
                     suppressDisconnect = false
                     client.socketFactory = javax.net.SocketFactory.getDefault()
                     runCatching { wifi.release() }
+                    finishBleWifiWake()
                 }
             }
         }
@@ -1789,6 +1844,8 @@ class NikonLinkRepository private constructor(private val app: Application) {
         val pendingLibrary = cancelLibraryJobs()
         connectJob?.cancel()
         connectJob = null
+        bleWakeJob?.cancel()
+        bleWakeJob = null
         reconnectJob?.cancel()
         reconnectJob = null
         keepAliveJob?.cancel()
@@ -1813,6 +1870,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
                     runCatching { wifi.release() }
                     ConnectionService.stop(app)
                     Diagnostics.log("用户取消了连接/重连")
+                    finishBleWifiWake()
                 }
             }
         }
@@ -1881,6 +1939,7 @@ class NikonLinkRepository private constructor(private val app: Application) {
         ConnectionService.stop(app)
         wifi.releaseLock()
         runCatching { wifi.release() }
+        finishBleWifiWake()
     }
 
     /**
