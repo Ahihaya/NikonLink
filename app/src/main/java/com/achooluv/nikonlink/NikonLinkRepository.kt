@@ -91,6 +91,12 @@ class NikonLinkRepository private constructor(private val app: Application) {
     private val downloader = Downloader(app, settings)
     /** True while the camera Wi-Fi AP was woken through BLE (0x2005=0x01). */
     @Volatile private var wifiWokenByBle = false
+    /**
+     * SSID actually joined in the current AP session: the plain camera SSID for a
+     * manually started hotspot, or "<SSID>_SnapBridge" for a BLE-woken one. Kept out
+     * of [SettingsStore.lastSsid], which always holds the plain SSID.
+     */
+    @Volatile private var activeApSsid = ""
     private var bleWakeJob: Job? = null
     // Stable identity: the camera remembers the pairing by this name, so it must not
     // change between versions (the version used to be part of it).
@@ -1491,7 +1497,10 @@ class NikonLinkRepository private constructor(private val app: Application) {
                     // in AP mode never probe: go straight from the Wi-Fi association
                     // to the real PTP/IP handshake.
                     val explicitSsid = ssid?.trim()?.takeIf { it.isNotBlank() }
+                    // Older builds could store the BLE-woken "<SSID>_SnapBridge" name here;
+                    // a manually started hotspot always uses the plain SSID.
                     val savedSsid = settings.lastSsid.trim().takeIf { it.isNotBlank() }
+                        ?.let { wifi.baseCameraSsid(it) }
                     val targetSsid = explicitSsid ?: savedSsid
                     val targetPass = passphrase ?: settings.lastPassphrase
                     val currentSsid = wifi.currentSsid()
@@ -1592,7 +1601,11 @@ class NikonLinkRepository private constructor(private val app: Application) {
                 if (mode == ConnectMode.AP) {
                     val savedSsid = ssid?.trim()?.takeIf { it.isNotBlank() } ?: settings.lastSsid
                     if (savedSsid.isNotBlank()) {
-                        settings.lastSsid = savedSsid
+                        // Remember the plain camera SSID so a manually started hotspot
+                        // never picks up a BLE-woken "_SnapBridge" suffix; the name actually
+                        // joined in this session stays in activeApSsid.
+                        activeApSsid = savedSsid
+                        settings.lastSsid = wifi.baseCameraSsid(savedSsid)
                         settings.lastPassphrase = passphrase ?: settings.lastPassphrase
                     }
                 }
@@ -1950,7 +1963,9 @@ class NikonLinkRepository private constructor(private val app: Application) {
      */
     private suspend fun ensureCameraNetwork(): Network? {
         wifi.network?.let { return it }
-        val ssid = settings.lastSsid.trim()
+        // Re-join the AP of this session (may carry the "_SnapBridge" suffix when it was
+        // woken over BLE); settings.lastSsid only ever holds the plain SSID.
+        val ssid = activeApSsid.ifBlank { settings.lastSsid.trim() }
         val currentSsid = wifi.currentSsid()
         val alreadyOnCamera = wifi.looksLikeCamera(currentSsid) ||
             (ssid.isNotBlank() && currentSsid?.equals(ssid, ignoreCase = true) == true)

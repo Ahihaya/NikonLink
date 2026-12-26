@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -77,11 +78,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -89,6 +92,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -98,6 +102,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -523,8 +530,23 @@ internal fun ZoomableImage(bitmap: Bitmap, modifier: Modifier = Modifier) {
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
         label = "zoomOffset",
     )
+    val image = remember(bitmap) { bitmap.asImageBitmap() }
+
+    /** Largest pan for scale [s]: the fitted picture scaled by [s] inside the box. */
+    fun panBounds(s: Float): Offset {
+        val bw = boxSize.width.toFloat()
+        val bh = boxSize.height.toFloat()
+        if (bw <= 0f || bh <= 0f) return Offset.Zero
+        val fit = min(bw / bitmap.width, bh / bitmap.height)
+        return Offset(
+            max(0f, (bitmap.width * fit * s - bw) / 2f),
+            max(0f, (bitmap.height * fit * s - bh) / 2f),
+        )
+    }
+
     Box(
         modifier
+            .clipToBounds()
             .onSizeChanged { boxSize = it }
             .pointerInput(bitmap) {
                 detectTapGestures(
@@ -534,6 +556,7 @@ internal fun ZoomableImage(bitmap: Bitmap, modifier: Modifier = Modifier) {
                             offset = Offset.Zero
                         } else {
                             scale = 2.6f
+                            offset = Offset.Zero
                         }
                     },
                 )
@@ -551,16 +574,15 @@ internal fun ZoomableImage(bitmap: Bitmap, modifier: Modifier = Modifier) {
                                 scale = (scale * zoomChange).coerceIn(1f, 5f)
                             }
                             if (scale > 1.01f && panChange != Offset.Zero) {
-                                val maxX = boxSize.width * (scale - 1f) / 2f
-                                val maxY = boxSize.height * (scale - 1f) / 2f
+                                val bounds = panBounds(scale)
                                 offset = Offset(
-                                    (offset.x + panChange.x).coerceIn(-maxX, maxX),
-                                    (offset.y + panChange.y).coerceIn(-maxY, maxY),
+                                    (offset.x + panChange.x).coerceIn(-bounds.x, bounds.x),
+                                    (offset.y + panChange.y).coerceIn(-bounds.y, bounds.y),
                                 )
                             }
-                            if (pressed > 1) {
-                                event.changes.forEach { if (it.position != it.previousPosition) it.consume() }
-                            }
+                            // While zoomed the picture owns the drag, so the pager does not
+                            // swipe to the next photo under the same finger.
+                            event.changes.forEach { if (it.position != it.previousPosition) it.consume() }
                         }
                     } while (event.changes.any { it.pressed })
                     if (scale < 1.05f) {
@@ -571,19 +593,30 @@ internal fun ZoomableImage(bitmap: Bitmap, modifier: Modifier = Modifier) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Image(
-            bitmap = bitmap.asImageBitmap(),
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = shownScale
-                    scaleY = shownScale
-                    translationX = shownOffset.x
-                    translationY = shownOffset.y
-                },
-        )
+        // Draw the bitmap directly under a canvas matrix instead of scaling a full-screen
+        // graphicsLayer: the scaled layer came out as misaligned horizontal tiles on some
+        // GPUs while panning a zoomed photo.
+        Canvas(Modifier.fillMaxSize()) {
+            val fit = min(size.width / image.width, size.height / image.height)
+            val dw = image.width * fit
+            val dh = image.height * fit
+            val left = (size.width - dw) / 2f
+            val top = (size.height - dh) / 2f
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            withTransform({
+                translate(cx + shownOffset.x, cy + shownOffset.y)
+                scale(shownScale, shownScale, pivot = Offset.Zero)
+                translate(-cx, -cy)
+            }) {
+                drawImage(
+                    image = image,
+                    dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                    dstSize = IntSize(dw.roundToInt(), dh.roundToInt()),
+                    filterQuality = FilterQuality.Medium,
+                )
+            }
+        }
     }
 }
 

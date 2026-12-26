@@ -341,7 +341,7 @@ fun ConnectScreen(
     if (manualDialog) {
         ManualConnectDialog(
             mode = reposMode,
-            initialSsid = settings.lastSsid,
+            initialSsid = repo.wifi.baseCameraSsid(settings.lastSsid),
             initialPass = settings.lastPassphrase,
             initialHost = if (reposMode == ConnectMode.STA) settings.hostFor(reposMode) else "",
             onDismiss = { manualDialog = false },
@@ -418,7 +418,8 @@ fun ConnectScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        "在相机菜单「连接至智能设备 → Wi-Fi 连接」界面可以看到 SSID 与密码（只需填一次，之后会记住）。",
+                        "在相机菜单「连接至智能设备 → Wi-Fi 连接」界面可以看到 SSID 与密码（只需填一次，之后会记住）。" +
+                            "蓝牙唤醒时相机会把热点名改成「SSID_SnapBridge」，App 会自动补上这个后缀；手动开 Wi-Fi 时仍用不带后缀的原名。",
                         color = PaperDim,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
@@ -432,7 +433,7 @@ fun ConnectScreen(
                         val ssid = wakeSsid.trim()
                         val pass = wakePass.trim()
                         showWakeWifiDialog = false
-                        settings.lastSsid = ssid
+                        settings.lastSsid = repo.wifi.baseCameraSsid(ssid)
                         settings.lastPassphrase = pass
                         // Show the Wi-Fi panel right away so the wake/join progress and any
                         // error message are visible instead of the passive Bluetooth card.
